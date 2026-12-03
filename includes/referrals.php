@@ -13,7 +13,8 @@ function reserve_reference_code(string $prefix, string $name, string $kind): str
 {
     ensure_reference_registry_schema();
     for ($attempt = 0; $attempt < 10; $attempt++) {
-        $code = $prefix . '-' . booking_reference_name_part($name) . '-' . strtoupper(bin2hex(random_bytes(8)));
+        // Keep references easy to read while reserving every code transactionally.
+        $code = $prefix . '-' . booking_reference_name_part($name) . '-' . strtoupper(bin2hex(random_bytes(4)));
         try {
             db()->prepare('INSERT INTO issued_reference_codes (code,kind) VALUES (?,?)')->execute([$code, $kind]);
             return $code;
@@ -95,7 +96,8 @@ function referral_code_usage_limit(): int
 
 function referral_actor(): string
 {
-    return !empty($_SESSION['admin_id']) ? 'admin:' . (int) $_SESSION['admin_id'] : 'public';
+    if (!empty($_SESSION['admin_id'])) return 'admin:' . (int) $_SESSION['admin_id'];
+    return !empty($_SESSION['employee_id']) ? 'employee:' . (int) $_SESSION['employee_id'] : 'public';
 }
 
 function referral_log(string $event, ?int $codeId, ?int $ownerId, ?int $memberId, string $details): void
@@ -157,6 +159,20 @@ function referral_code_state(array $code): string
     if (!empty($code['expires_on']) && $code['expires_on'] < date('Y-m-d')) return 'expired';
     if ((int)$code['usage_count'] >= (int)$code['usage_limit']) return 'exhausted';
     return 'active';
+}
+
+function referral_code_from_link(mixed $value): string
+{
+    if (!is_string($value) || strlen($value) > 80) return '';
+    $code = normalize_booking_reference($value);
+    return preg_match('/^(?=.*[A-Z])[A-Z0-9-]+$/D', $code) ? $code : '';
+}
+
+function referral_whatsapp_share_link(string $code): string
+{
+    $enquiryUrl = app_public_url('availability.php?referral=' . rawurlencode($code) . '#enquiry');
+    $message = "Use referral code {$code} when you enquire at Anantha Event Lawns. This link fills in the code for you:\n{$enquiryUrl}";
+    return 'https://wa.me/?text=' . rawurlencode($message);
 }
 
 function find_referral_code(string $input, ?int $existingBookingId = null): ?array
@@ -246,8 +262,12 @@ function save_booking_referral(int $bookingId, string $input, bool $eligible = t
         }
         if (!empty($booking['email']) && !empty($owner['email']) && strcasecmp(trim($booking['email']),trim($owner['email']))===0) throw new RuntimeException('Self-referrals using the same email are not allowed.');
         if ($booking['booking_status']==='cancelled') $eligible = false;
+        if ($unchanged && $booking['referral_eligible']) {
+            $referrerBonus ??= (float) $booking['referral_referrer_bonus'];
+            $memberBonus ??= (float) $booking['referral_referred_bonus'];
+        }
         $available = referral_bonus_available((int)$owner['id'],$bookingId);
-        $referrerBonus = $eligible ? min($available,max(0,$referrerBonus ?? (float)rate_setting_value('referral_bonus_amount',2000))) : 0;
+        $referrerBonus = $eligible ? min($available,max(0,$referrerBonus ?? referral_completion_reward())) : 0;
         $memberBonus = $eligible ? min(max(0,(float)rate_setting_value('referral_bonus_cap',5000)),max(0,$memberBonus ?? referral_new_member_bonus_default())) : 0;
         if (!$unchanged) {
             db()->prepare('INSERT INTO referral_uses(code_id,referrer_booking_id,referred_booking_id) VALUES (?,?,?)')->execute([$code['id'],$owner['id'],$bookingId]);

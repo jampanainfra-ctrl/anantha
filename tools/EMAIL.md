@@ -5,10 +5,10 @@ All application email uses `includes/mail.php` and notification hooks in `includ
 ## Setup
 
 1. Open `/ceoadmin/email/` as an administrator.
-2. Select **PHP mail()** to use the hosting server's mail service, or **SMTP** to use an authenticated provider. For SMTP, enter the hostname, port, encryption, username and app password directly in the admin form. Do not use chat or commit credentials to Git.
-3. Set **From email** (the approved sender address) and **To email (admin alerts)**. Customer emails go to the email address saved in each booking. Choose customer updates, admin alerts, or both.
+2. Use **SMTP** with `smtp.gmail.com`, port `587`, TLS, and authentication. The username, From address and default admin alert recipient are `ananthaeventlawns@gmail.com`. Enable 2-Step Verification on that Google account and enter its app password in the admin form. [Google app password instructions](https://support.google.com/mail/answer/185833)
+3. Keep **Customer updates** and **Admin activity alerts** enabled for both copies. Customer emails go to the address saved on the booking. **PHP mail()** is also available for hosts with a mail relay authorized to send as the configured From address.
 4. Save the connection. Sending is paused by default. Review queued messages before enabling delivery: enabling allows pending messages to be sent.
-5. Enable delivery, queue a test email and select **Send queued emails**. Check delivery history and the recipient inbox.
+5. Enable delivery and select **Send test email** to check the saved connection with the configured admin recipient. The button sends a single test message. Check Delivery history and the recipient inbox.
 
 Settings are stored in Git-ignored `storage/mail-settings.php`. `storage/.htaccess` denies HTTP access to the entire private storage directory. Keep equivalent denial rules if deploying on a server other than Apache. Credentials are never filled back into the browser or included in delivery errors. A blank password keeps the saved credential.
 
@@ -16,8 +16,10 @@ For tests, `ANANTHA_MAIL_SETTINGS_PATH` can point to a separate private PHP sett
 
 ## Events
 
-- Customer booking enquiries, booking detail/status changes and pricing-only updates.
-- Payment recording and verification updates. Pending acknowledgements explicitly say they are not verified receipts; only verified payments produce a verified receipt.
+- Customer booking enquiries, booking detail and status changes, and itemised quotations when pricing is saved or updated.
+- Payment recording, verification, Razorpay receipts and refunds. Pending transactions get an acknowledgement and verified transactions get a receipt or refund confirmation.
+- Use **Email customer** from a quotation, invoice or receipt to send the numbered document summary to the booking email address. Quoted and outstanding amounts can include the venue's payment instructions.
+- The enquiry confirmation can be shared with the venue on WhatsApp. Admin quotation, invoice and receipt screens open WhatsApp with a summary addressed to the customer's WhatsApp number or booking phone.
 - Referral code/activity updates to the member. Admin alone replaces codes. Codes and permanent history remain unchanged.
 - Admin alerts for the above, public reviews awaiting moderation, and successful management changes to packages, rates, terms, gallery and blog images, reviews, inspections and penalties.
 - Customers with no valid email are skipped; the admin alert remains available. Identity documents, Aadhaar numbers, passwords, internal notes and raw form payloads are not emailed.
@@ -30,10 +32,12 @@ Emails are stored in the `email_outbox` database table. Sending is separate from
 Enabled web requests that create notifications dispatch small batches after the response. For unattended delivery and retries, schedule this command every minute using cron or Windows Task Scheduler (run hidden):
 
 ```
-D:\xampp\php\php.exe D:\xampp\htdocs\anantha\tools\process_email_queue.php 20
+D:\xampp\php\php.exe D:\xampp\htdocs\anantha23\tools\process_email_queue.php 20
 ```
 
 Do not run the queue through a public HTTP endpoint. The worker accepts CLI only. SMTP uses authenticated TLS for remote providers. Unencrypted SMTP is restricted to a local test server. PHP `mail()` needs the host's existing sendmail or mail relay configuration; From and To addresses do not configure a mail server. On this XAMPP installation PHP currently points to localhost port 25, where no mail relay is running. Use a working host mail service or configure SMTP before enabling live sending. A sent log means the mail service accepted the message, not confirmed inbox arrival.
+
+The worker also queues a balance reminder for a confirmed booking once its Rate Card balance due date arrives, provided the event is upcoming and an eligible balance remains. Enable customer emails and configure the application origin and base path so the link opens the correct client dashboard. Staff can also share the link from the admin dashboard or the booking's Payments tab.
 
 Delivery is at least once: a process crash after the SMTP server accepts a message but before its status is saved can cause a retry. Message IDs are stable per queued message. Queue claims use database locks to avoid concurrent workers sending the same message while a lease is valid.
 

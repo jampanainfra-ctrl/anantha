@@ -45,7 +45,7 @@ foreach ($seoPage['faqs'] as $faq) {
 <meta name="description" content="<?php echo h($seoPage['description']); ?>">
 <meta name="robots" content="index,follow,max-image-preview:large">
 <link rel="canonical" href="<?php echo h(app_url((string)($canonical), "")); ?>">
-<link rel="icon" href="<?php echo h(app_url('assets/logo.jpeg', '')); ?>">
+<?php include __DIR__ . '/brand_icons.php'; ?>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -59,6 +59,7 @@ foreach ($seoPage['faqs'] as $faq) {
 .occasion-images{padding:0 0 76px}.occasion-images h2{margin:0 0 24px;color:var(--deep);font-size:clamp(1.8rem,3vw,2.6rem)}.occasion-image-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.occasion-image-grid figure{margin:0;aspect-ratio:4/3;min-height:260px;overflow:hidden;border-radius:8px;background:var(--deep)}.occasion-image-grid figure:only-child{grid-column:1/-1;aspect-ratio:16/7}.occasion-image-grid img{display:block;width:100%;height:100%;object-fit:cover;transition:transform .45s ease}.occasion-image-grid figure:hover img{transform:scale(1.04)}
 .faq{padding:76px 0}.faq h2{font-size:clamp(2rem,4vw,3.25rem);color:var(--deep);margin:0 0 24px}.faq-grid{display:grid;gap:12px}.faq details{background:var(--white);border:1px solid var(--line);border-radius:8px;padding:18px 20px}.faq summary{cursor:pointer;color:var(--deep);font-weight:800}.faq details p{margin:12px 0 0;color:var(--muted);line-height:1.7}.final-cta{background:var(--gold);padding:34px 0}.cta-row{display:flex;align-items:center;justify-content:space-between;gap:24px}.cta-row h2{margin:0;color:#261b10}.cta-row .btn{background:var(--deep);color:#fff}footer{background:#10241f;color:var(--cream);padding:38px 0}.footer-row{display:flex;justify-content:space-between;gap:24px;flex-wrap:wrap}.footer-row p{margin:0;color:rgba(228,218,195,.75)}.footer-row a{color:var(--sun);font-weight:700}
 @media(max-width:850px){.fact-grid{grid-template-columns:1fr 1fr}.fact:nth-child(2){border-right:0}.fact:nth-child(-n+2){border-bottom:1px solid var(--line)}.section-head,.location-grid{grid-template-columns:1fr}.link-list{justify-content:flex-start}.topic-grid{grid-template-columns:1fr}.occasion-image-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.occasion-image-grid figure{min-height:190px}.seo-hero{min-height:560px}.cta-row{align-items:flex-start;flex-direction:column}}@media(max-width:540px){.wrap,.container{width:min(100% - 26px,1120px)}.seo-hero{padding-top:124px}.fact-grid,.occasion-image-grid{grid-template-columns:1fr}.link-list a{width:100%}.occasion-image-grid figure{min-height:220px}.fact{border-right:0;border-bottom:1px solid var(--line)!important}.fact:last-child{border-bottom:0!important}.hero-actions .btn,.cta-row .btn{width:100%}}
+.occasion-image-grid figure { width: 100%; min-width: 0; }
 </style>
 </head>
 <body class="page-<?php echo h($slug); ?>">

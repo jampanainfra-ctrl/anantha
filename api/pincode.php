@@ -36,6 +36,7 @@ if (!is_array($payload) || !is_array($offices) || !$offices) {
 }
 
 $areas = [];
+$locations = [];
 $district = '';
 $state = '';
 $preferredOffice = null;
@@ -49,6 +50,10 @@ foreach ($offices as $office) {
     }
     if ($name !== '' && !in_array($name, $areas, true)) {
         $areas[] = $name;
+        $locations[$name] = [
+            'district' => trim((string) ($office['District'] ?? $office['Block'] ?? '')),
+            'state' => trim((string) ($office['State'] ?? '')),
+        ];
     }
     if ($district === '') {
         $district = trim((string) ($office['District'] ?? ''));
@@ -66,6 +71,7 @@ json_response([
     'ok' => true,
     'pin' => $pin,
     'areas' => $areas,
+    'locations' => (object) $locations,
     'area' => trim((string) ($preferredOffice['Name'] ?? ($areas[0] ?? ''))),
     'district' => trim((string) ($preferredOffice['District'] ?? $preferredOffice['Block'] ?? $district)),
     'state' => trim((string) ($preferredOffice['State'] ?? $state)),

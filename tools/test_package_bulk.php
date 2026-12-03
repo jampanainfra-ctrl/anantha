@@ -58,5 +58,5 @@ try{
     package_check(!$r['ok']&&package_row($a)['price']==='4000.00','truncated form rejected without partial save');
     echo 'PASS: '.$checks." package bulk-save checks (isolated database; no external messages).\n";
 }finally{
-    if(db()->inTransaction())db()->rollBack();db()->exec('USE `anantha`');db()->exec('DROP DATABASE IF EXISTS `'.$database.'`');if(is_file($settings))unlink($settings);putenv('ANANTHA_MAIL_SETTINGS_PATH');
+    if(db()->inTransaction())db()->rollBack();db()->exec('DROP DATABASE IF EXISTS `'.$database.'`');if(is_file($settings))unlink($settings);putenv('ANANTHA_MAIL_SETTINGS_PATH');
 }

@@ -51,4 +51,4 @@ try{
     foreach(['name'=>' Name','phone'=>' 9000022222','email'=>' spacing@example.test','pin_code'=>' 530045','guests'=>' 50'] as $field=>$value){$result=$route('--public',array_replace($base,[$field=>$value]));spacing_check(str_contains($result['error'] ?? '','must not start')&&empty($result['success']),'public raw '.$field.' rejected');}
     spacing_check((int)db()->query('SELECT COUNT(*) FROM event_bookings')->fetchColumn()===0,'invalid enquiries never stored');
     echo 'PASS: '.$checks." required-spacing checks (isolated database).\n";
-}finally{if(db()->inTransaction())db()->rollBack();db()->exec('USE `anantha`');db()->exec('DROP DATABASE IF EXISTS `'.$database.'`');}
+}finally{if(db()->inTransaction())db()->rollBack();db()->exec('DROP DATABASE IF EXISTS `'.$database.'`');}

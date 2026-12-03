@@ -1,7 +1,9 @@
 <?php
 require_once __DIR__ . '/_bootstrap.php';
 api_require_db();
-api_require_admin();
+api_require_admin('bookings');
+ensure_package_schema();
+ensure_payment_verification_schema();
 
 $filter = $_GET['filter'] ?? 'active';
 $where = "WHERE booking_status <> 'cancelled'";
@@ -12,5 +14,9 @@ if ($filter === 'pending') {
 } elseif ($filter === 'over') {
     $where = "WHERE booking_status = 'event_over' OR event_date < CURDATE()";
 }
-$bookings = db()->query("SELECT * FROM event_bookings $where ORDER BY event_date ASC, id DESC")->fetchAll();
+$bookings = db()->query("SELECT b.*, p.price AS package_price FROM event_bookings b LEFT JOIN event_packages p ON p.id=b.package_id $where ORDER BY b.event_date ASC, b.id DESC")->fetchAll();
+foreach ($bookings as &$booking) {
+    $booking['venue_amount'] = booking_venue_amount($booking);
+}
+unset($booking);
 json_response(['ok' => true, 'filter' => $filter, 'bookings' => $bookings]);

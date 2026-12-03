@@ -1,0 +1,261 @@
+.enquiry-confirmation {
+  position: static;
+  box-sizing: border-box;
+  width: min(100%, 29rem);
+  max-width: none;
+  margin: 1rem auto 0;
+  padding: 0;
+  overflow: auto;
+  border: 1px solid #dce6dc;
+  border-radius: 24px;
+  background: #fffdf8;
+  color: #17332b;
+}
+
+.enquiry-confirmation:modal {
+  position: fixed;
+  inset: 0;
+  width: min(29rem, calc(100% - 1.5rem));
+  max-height: calc(100vh - 1.5rem);
+  max-height: calc(100dvh - 1.5rem);
+  margin: auto;
+  box-shadow: 0 28px 90px #0b211c66;
+  animation: enquiry-confirmation-enter 180ms ease-out;
+}
+
+.enquiry-confirmation::backdrop {
+  background: #102820a6;
+  backdrop-filter: blur(4px);
+}
+
+.enquiry-confirmation-card {
+  position: relative;
+  margin: 0;
+  padding: 2rem clamp(1rem, 5vw, 2rem) 1.25rem;
+  background: radial-gradient(ellipse 65% 12rem at top, #e6f2e7, transparent);
+  text-align: center;
+}
+
+.enquiry-confirmation button { font-family: inherit; cursor: pointer; }
+
+.enquiry-confirmation-close {
+  display: none;
+  position: absolute;
+  top: .75rem;
+  right: .75rem;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  padding: 0;
+  border: 1px solid #d9e5d9;
+  border-radius: 50%;
+  background: #fff;
+  color: #21483a;
+  font-size: 1.55rem;
+  line-height: 1;
+}
+
+.enquiry-confirmation:modal .enquiry-confirmation-close { display: grid; }
+
+.enquiry-confirmation-check {
+  display: grid;
+  place-items: center;
+  box-sizing: content-box;
+  width: 3.4rem;
+  height: 3.4rem;
+  margin: 0 auto .95rem;
+  border: .4rem solid #d8ecdd;
+  border-radius: 50%;
+  background: #235944;
+  color: #fff;
+}
+
+.enquiry-confirmation-check::before {
+  content: '';
+  width: .75rem;
+  height: 1.35rem;
+  border: solid currentColor;
+  border-width: 0 3px 3px 0;
+  transform: translateY(-.14rem) rotate(42deg);
+}
+
+.panel .enquiry-confirmation h2 {
+  margin: 0;
+  color: #17332b;
+  font-size: clamp(1.45rem, 5vw, 1.95rem);
+  letter-spacing: -.04em;
+  line-height: 1.15;
+}
+
+.enquiry-confirmation h2:focus { outline: none; }
+
+.enquiry-confirmation-reference {
+  display: grid;
+  gap: .4rem;
+  margin: 1.15rem 0 .85rem;
+  padding: .8rem .75rem;
+  border: 1px solid #d6e3d7;
+  border-radius: 12px;
+  background: #edf5ec;
+}
+
+.enquiry-confirmation-reference span { color: #52675b; font-size: .77rem; font-weight: 650; }
+
+.enquiry-confirmation-reference strong {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: clamp(1rem, 4vw, 1.24rem);
+  letter-spacing: .045em;
+  overflow-wrap: anywhere;
+}
+
+.panel .enquiry-confirmation p {
+  max-width: 19rem;
+  margin: .75rem auto 1rem;
+  color: #52675b;
+  font-size: .9rem;
+  line-height: 1.55;
+}
+
+.enquiry-confirmation-actions { display: grid; gap: .3rem; }
+
+.enquiry-confirmation-whatsapp,
+.enquiry-confirmation-done {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.8rem;
+  padding: .6rem 1rem;
+  border: 0;
+  border-radius: 10px;
+  font-size: .9rem;
+  font-weight: 750;
+  text-decoration: none;
+}
+
+.enquiry-confirmation-whatsapp { background: #1f6547; color: #fff; }
+.enquiry-confirmation-whatsapp:hover { background: #174f38; }
+.enquiry-confirmation-done { display: none; background: transparent; color: #285441; }
+.enquiry-confirmation:modal .enquiry-confirmation-done { display: inline-flex; }
+.enquiry-confirmation-done:hover, .enquiry-confirmation-close:hover { background: #edf5ec; }
+
+.enquiry-confirmation-reopen {
+  min-height: 2.5rem;
+  margin-top: .45rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #235944;
+  font: inherit;
+  font-size: .9rem;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: .18em;
+  cursor: pointer;
+}
+
+.enquiry-confirmation :is(button, a):focus-visible,
+.enquiry-confirmation-reopen:focus-visible { outline: 2px solid #2e6b58; outline-offset: 3px; }
+
+.existing-account:modal {
+  width: min(31rem, calc(100% - 2rem));
+  border-color: #dbe5dc;
+  border-top: 3px solid #d9a050;
+  background: #fffdf8;
+}
+
+.existing-account::backdrop {
+  background: rgba(13, 32, 26, .62);
+}
+
+.existing-account form { position: relative; margin: 0; }
+
+.existing-account-content {
+  padding: clamp(1.4rem, 5vw, 2rem);
+  background: radial-gradient(ellipse 85% 100% at top left, #edf3e8, transparent 94%);
+}
+
+.existing-account-icon {
+  display: grid;
+  grid-template-rows: .55rem .65rem;
+  place-content: center;
+  justify-items: center;
+  gap: .2rem;
+  width: 3rem;
+  height: 3rem;
+  margin-bottom: 1.1rem;
+  border: 1px solid #c9dbcd;
+  border-radius: 14px;
+  background: #e3eee3;
+  color: #235944;
+}
+
+.existing-account-icon::before,
+.existing-account-icon::after {
+  content: "";
+  box-sizing: border-box;
+  border: 2px solid currentColor;
+}
+
+.existing-account-icon::before { width: .55rem; height: .55rem; border-radius: 50%; }
+.existing-account-icon::after { width: 1rem; height: .65rem; border-radius: .5rem .5rem .2rem .2rem; }
+
+.panel .existing-account h2 {
+  max-width: 22rem;
+  font-size: clamp(1.5rem, 4vw, 1.9rem);
+  letter-spacing: -.035em;
+  text-wrap: balance;
+}
+
+.panel .existing-account p {
+  max-width: 23rem;
+  margin: .65rem 0 0;
+  font-size: .95rem;
+}
+
+.existing-account-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: .65rem;
+  padding: 1rem clamp(1.4rem, 5vw, 2rem);
+  border-top: 1px solid #e1e8df;
+  background: #f7f8f3;
+}
+
+.existing-account-login,
+.existing-account .enquiry-confirmation-done {
+  min-height: 3rem;
+  padding: .65rem .8rem;
+  border-radius: 10px;
+  font-size: .9rem;
+  font-weight: 750;
+  text-align: center;
+}
+
+.existing-account-login {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .6rem;
+  border: 1px solid transparent;
+  background: #235944;
+  color: #fff;
+  text-decoration: none;
+}
+
+.existing-account-login:hover { background: #194533; }
+.existing-account .enquiry-confirmation-done { border: 1px solid #cbdacf; background: #fff; }
+.existing-account .enquiry-confirmation-done:hover { background: #edf5ec; }
+.existing-account-reopen { grid-column: 1 / -1; justify-self: start; }
+
+@media (max-width: 430px) {
+  .existing-account-actions { grid-template-columns: 1fr; }
+}
+
+@keyframes enquiry-confirmation-enter {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .enquiry-confirmation:modal { animation: none; }
+}

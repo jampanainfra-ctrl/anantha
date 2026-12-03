@@ -19,6 +19,8 @@ The direct Maps link uses the venue's existing listing link. Reviewer names link
 
 If connection testing fails, check Places API access, linked billing, API key restrictions, the Place ID, PHP cURL, and the host's trusted CA certificates. HTTPS certificate verification remains enabled. Tests use fixture responses and temporary settings; they do not call a paid Google API.
 
+If Google reports `API_KEY_SERVICE_BLOCKED`, open **APIs & Services > Credentials**, edit the key, and add **Places API (New)** to its allowed APIs under **API restrictions**. Save and allow a few minutes for the change before testing again. Enabling the API in the project and allowing it on the key are separate settings.
+
 Official setup: https://developers.google.com/maps/documentation/places/web-service/get-api-key
 
 Place IDs: https://developers.google.com/maps/documentation/places/web-service/place-id

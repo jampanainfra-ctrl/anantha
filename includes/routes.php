@@ -39,3 +39,21 @@ function app_url(string $url='',string $context=''): string
     elseif($path!==''&&pathinfo(rtrim($path,'/'),PATHINFO_EXTENSION)==='')$path=rtrim($path,'/').'/';
     return $base.'/'.ltrim($path,'/').$suffix;
 }
+
+function app_public_url(string $path): string
+{
+    $origin = rtrim((string) getenv('ANANTHA_APP_ORIGIN'), '/');
+    $host = (string) ($_SERVER['HTTP_HOST'] ?? '');
+    if ($origin === '' && preg_match('/^(?:localhost|127\.0\.0\.1)(?::\d{1,5})?$/D', $host)) {
+        $scheme = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off' ? 'https' : 'http';
+        $origin = $scheme . '://' . $host;
+    }
+    if (!filter_var($origin, FILTER_VALIDATE_URL) || !in_array(parse_url($origin, PHP_URL_SCHEME), ['http', 'https'], true)) {
+        $origin = 'https://www.ananthaeventlawns.com';
+    }
+    $url = app_url($path);
+    if (PHP_SAPI === 'cli' && getenv('ANANTHA_BASE_PATH') === false) {
+        $url = substr($url, strlen(app_base_path()));
+    }
+    return $origin . $url;
+}

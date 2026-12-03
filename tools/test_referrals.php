@@ -26,8 +26,17 @@ if (in_array($argv[1] ?? '',['--action','--public'],true)) {
         register_shutdown_function(function(){echo json_encode($_SESSION['flash'] ?? []);session_destroy();});
         require __DIR__.'/../admin/actions.php';
     } else {
-        ob_start(); require __DIR__.'/../availability.php'; ob_end_clean();
-        echo json_encode(['error'=>$formError,'success'=>$success,'id'=>$bookingId ?? 0]);
+        session_id('referral-public-test-'.bin2hex(random_bytes(8)));
+        require_once __DIR__.'/../includes/admin_auth.php';
+        $_POST['customer_token'] ??= referral_csrf_token();
+        ob_start();
+        register_shutdown_function(static function () use (&$formError, &$success, &$bookingId): void {
+            ob_end_clean();
+            $submitted = !empty($_SESSION['availability_submission']['reference_id']) || $success === true;
+            echo json_encode(['error'=>$formError,'success'=>$submitted,'id'=>$bookingId ?? 0]);
+            session_destroy();
+        });
+        require __DIR__.'/../availability.php';
     }
     exit;
 }
@@ -63,6 +72,8 @@ try {
     ensure_referral_schema();
     $legacy=member_referral_code($legacyId);
     check($legacy['code']==='ANT-LEG-1234' && (int)$legacy['usage_count']===1,'legacy codes and usage migrated');
+    check(referral_completion_reward()===500.0,'a new Rate Card defaults to a Rs 500 completion reward');
+    db()->exec("UPDATE rate_card_settings SET setting_value=2000 WHERE setting_key='referral_bonus_amount'");
     db()->exec("UPDATE rate_card_settings SET setting_value=1 WHERE setting_key='referral_code_usage_limit'");
     db()->exec("UPDATE rate_card_settings SET setting_value=3000 WHERE setting_key='referral_bonus_cap'");
     db()->exec("UPDATE rate_card_settings SET setting_value=2 WHERE setting_key='referral_max_count'");
@@ -97,7 +108,7 @@ try {
     $self=fixture('Self');$selfCode=member_referral_code($self);
     rejects(fn()=>save_booking_referral($self,$selfCode['code']),'self-referral rejected');
     $expired=fixture('Expired');$expiredCode=member_referral_code($expired);
-    db()->prepare("UPDATE referral_codes SET expires_on=DATE_SUB(CURDATE(),INTERVAL 1 DAY) WHERE id=?")->execute([$expiredCode['id']]);
+    db()->prepare('UPDATE referral_codes SET expires_on=? WHERE id=?')->execute([(new DateTimeImmutable('yesterday'))->format('Y-m-d'), $expiredCode['id']]);
     check(resolve_referral_reference($expiredCode['code'])===null,'expired code rejected');
     $renewed=member_referral_code($expired,true,(int)$expiredCode['id']);
     check(referral_code_state($renewed)==='active','admin replacement renews validity');
@@ -163,11 +174,45 @@ try {
     $publicOwner=fixture('Public referrer');$publicCode=member_referral_code($publicOwner);
     $publicPost=['enquire'=>'1','name'=>'Public Test','phone'=>'8333333333','whatsapp_number'=>'','email'=>'public@example.test','pin_code'=>'530045','area_from'=>'Test area','city_district'=>'Test city','client_state'=>'Test state','event_date'=>date('Y-m-d',strtotime('+5 days')),'event_type'=>'Wedding','guests'=>max(1,$minGuests),'package_id'=>$package['id'],'note'=>'','referred_by_reference'=>$publicCode['code'],'accept_terms'=>array_column($terms,'id')];
     $result=$runRoute('--public',$publicPost);
-    check($result['error']==='' && $result['success']!=='' && $result['id']>0,'public enquiry handler succeeds: '.$result['error']);
+    check($result['error']==='' && $result['success'] && $result['id']>0,'public enquiry handler succeeds: '.$result['error']);
     check((int)member_referral_code($publicOwner)['usage_count']===1,'public enquiry records referral use');
     $before=(int)db()->query('SELECT COUNT(*) FROM event_bookings')->fetchColumn();
     $result=$runRoute('--public',$publicPost);
     check($result['error']!=='' && (int)db()->query('SELECT COUNT(*) FROM event_bookings')->fetchColumn()===$before,'public repeat submission does not create duplicate booking');
+
+    ensure_payment_verification_schema();
+    ensure_event_inspection_schema();
+    $rewardRow = ['label'=>'Referral completion reward','setting_value'=>'500','suffix'=>'Rs'];
+    $result = $runRoute('--action', ['action'=>'save_rate_settings_bulk','settings'=>[
+        'referral_bonus_amount'=>$rewardRow,
+        'referral_new_member_bonus'=>['label'=>'New member referral bonus','setting_value'=>'150','suffix'=>'Rs'],
+    ]]);
+    check(($result['type']??'')==='ok' && referral_completion_reward()===500.0,'Rate Card saves a Rs 500 wallet reward');
+    $walletOwner = fixture('Wallet referrer');
+    $walletMember = fixture('Wallet referred customer');
+    $walletCode = member_referral_code($walletOwner)['code'];
+    save_booking_referral($walletMember, $walletCode);
+    check((float)booking($walletMember)['referral_referrer_bonus']===500.0,'applying the code records the configured reward');
+    $result = $runRoute('--action', ['action'=>'save_rate_settings_bulk','settings'=>[
+        'referral_bonus_amount'=>array_replace($rewardRow, ['setting_value'=>'750']),
+    ]]);
+    check(($result['type']??'')==='ok' && referral_completion_reward()===750.0,'referral reward remains editable');
+    save_booking_referral($walletMember, $walletCode);
+    check((float)booking($walletMember)['referral_referrer_bonus']===500.0,'saving the same referral retains its agreed reward');
+    db()->prepare('UPDATE event_bookings SET proposal_amount=1000,event_date=DATE_ADD(CURDATE(),INTERVAL 2 DAY) WHERE id=?')->execute([$walletMember]);
+    db()->prepare("INSERT INTO payments (booking_id,amount,payment_mode,paid_on,verification_status) VALUES (?,1000,'cash',CURDATE(),'pending')")->execute([$walletMember]);
+    $statusPost = ['action'=>'quick_update_booking_status','booking_id'=>$walletMember,'booking_status'=>'event_over','payment_status'=>'paid'];
+    $runRoute('--action', $statusPost);
+    check(wallet_customer_balance(booking($walletOwner)['phone'])===0.0,'manual paid status does not credit an unverified payment');
+    db()->prepare("UPDATE event_bookings SET booking_status='confirmed' WHERE id=?")->execute([$walletMember]);
+    db()->prepare("UPDATE payments SET verification_status='verified' WHERE booking_id=?")->execute([$walletMember]);
+    sync_booking_payment($walletMember);
+    check(wallet_customer_balance(booking($walletOwner)['phone'])===0.0,'verified payment alone does not credit an incomplete booking');
+    $result = $runRoute('--action', $statusPost);
+    check(($result['type']??'')==='ok','admin completion checks the wallet reward');
+    sync_booking_payment($walletMember);
+    check(wallet_customer_balance(booking($walletOwner)['phone'])===500.0,'completed and verified referral credits Rs 500 to referrer once');
+    check(wallet_customer_balance(booking($walletMember)['phone'])===150.0,'completed and verified referral credits new member once');
     echo "PASS: $checks referral checks (isolated database).\n";
 } finally {
     if (db()->inTransaction()) db()->rollBack();

@@ -1,6 +1,18 @@
 <?php
 require_once __DIR__ . '/includes/config.php';
 require_once __DIR__ . '/includes/admin_auth.php';
+require_once __DIR__ . '/includes/client_auth.php';
+require_once __DIR__ . '/includes/booking_occasions.php';
+
+$portalBooking = ($_GET['portal'] ?? '') === '1';
+$portalPhone = '';
+$portalQuery = $portalBooking ? 'portal=1&' : '';
+if ($portalBooking) {
+    header('Cache-Control: no-store, private');
+    header('Referrer-Policy: no-referrer');
+    header('X-Robots-Tag: noindex, nofollow');
+    $portalPhone = client_require_login();
+}
 
 $ready = db_ready();
 if ($ready) {
@@ -12,7 +24,7 @@ if ($ready) {
     ensure_referral_schema();
 }
 
-$today = new DateTimeImmutable('today');
+$today = new DateTimeImmutable('today', new DateTimeZone('Asia/Kolkata'));
 $maxCapacity = $ready ? max(1, (int) rate_setting_value('maximum_capacity', 300)) : 300;
 $referralEligibilityDays = $ready ? referral_eligibility_days() : 60;
 $monthParam = $_GET['month'] ?? $today->format('Y-m');
@@ -22,12 +34,14 @@ if ($month < $minMonth) {
     $month = $minMonth;
 }
 
-$selectedDate = trim(strip_tags($_GET['date'] ?? $_POST['event_date'] ?? $_POST['event_date_visible'] ?? ''));
+$selectedDate = trim(strip_tags($_POST['event_date'] ?? $_POST['event_date_visible'] ?? $_GET['date'] ?? ''));
 if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $selectedDate)) {
     $selectedDate = '';
 }
 
 $packages = $ready ? active_packages() : [];
+$occasionOptions = booking_occasion_options($ready);
+$leadSourceOptions = ['Friend or family', 'Instagram', 'Google Maps', 'Google Search', 'Facebook', 'Website', 'Other'];
 $packageMap = [];
 $packageRules = [];
 foreach ($packages as $package) {
@@ -37,10 +51,66 @@ foreach ($packages as $package) {
 }
 $bookingRequiredTerms = $ready ? booking_required_terms(3) : [];
 
-$name = $phone = $whatsapp = $email = $pin = $area = $city = $state = $eventType = $guests = $note = $referredBy = '';
+$name = $phone = $whatsapp = $email = $dateOfBirth = $occupation = $pin = $area = $city = $state = $eventType = $guests = $note = $referredBy = $leadSource = '';
+$linkedReferral = referral_code_from_link($_GET['referral'] ?? null);
+$referralField = $linkedReferral;
+if ($linkedReferral !== '') {
+    $portalQuery .= 'referral=' . rawurlencode($linkedReferral) . '&';
+}
 $packageId = 0;
-$formError = $success = $waLink = '';
+$previousBooking = null;
+if ($ready && $portalBooking) {
+    $digits = booking_contact_digits_sql('phone');
+    $stmt = db()->prepare("SELECT id, client_name, whatsapp_number, email, pin_code, area_from, city_district, client_state,
+        date_of_birth, occupation, lead_source
+        FROM event_bookings WHERE {$digits} IN (?, ?, ?) ORDER BY created_at DESC, id DESC");
+    $stmt->execute(client_booking_phone_values($portalPhone));
+    $previousBooking = $stmt->fetch() ?: null;
+    $phone = $portalPhone;
+    $name = (string) ($previousBooking['client_name'] ?? '');
+    $whatsapp = client_normalize_phone($previousBooking['whatsapp_number'] ?? null);
+    $email = (string) ($previousBooking['email'] ?? '');
+    $pin = (string) ($previousBooking['pin_code'] ?? '');
+    $area = (string) ($previousBooking['area_from'] ?? '');
+    $city = (string) ($previousBooking['city_district'] ?? '');
+    $state = (string) ($previousBooking['client_state'] ?? '');
+    $savedDetails = $previousBooking;
+    while ($savedDetails && ($dateOfBirth === '' || $occupation === '' || $leadSource === '')) {
+        if ($dateOfBirth === '') {
+            try {
+                $dateOfBirth = normalize_date_of_birth($savedDetails['date_of_birth']) ?? '';
+            } catch (RuntimeException $e) {
+                // Older records can contain an invalid date. Continue looking for a saved date.
+            }
+        }
+        if ($occupation === '') $occupation = trim((string) $savedDetails['occupation']);
+        if ($leadSource === '') $leadSource = trim((string) $savedDetails['lead_source']);
+        if ($dateOfBirth !== '' && $occupation !== '' && $leadSource !== '') break;
+        $savedDetails = $stmt->fetch();
+    }
+    $stmt->closeCursor();
+    if ($leadSource !== '' && !in_array($leadSource, $leadSourceOptions, true)) {
+        $leadSourceOptions[] = $leadSource;
+    }
+    $requestedPackage = filter_var($_GET['package'] ?? '', FILTER_VALIDATE_INT);
+    if (isset($packageMap[$requestedPackage])) {
+        $packageId = $requestedPackage;
+        $portalQuery .= 'package=' . $packageId . '&';
+    }
+}
+$formError = $waLink = $savedReference = '';
+$accountMatches = ['phone' => false, 'email' => false];
 $bookingReference = '';
+$savedSubmission = $_SESSION['availability_submission'] ?? null;
+unset($_SESSION['availability_submission']);
+$success = is_array($savedSubmission);
+if ($success) {
+    $savedReference = (string) ($savedSubmission['reference_id'] ?? '');
+    if ($savedReference === '' && preg_match('/Reference ID: ([A-Z0-9-]+)/i', (string) ($savedSubmission['message'] ?? ''), $referenceMatch)) {
+        $savedReference = $referenceMatch[1];
+    }
+    $waLink = (string) ($savedSubmission['whatsapp_link'] ?? '');
+}
 $referenceQuery = trim(strip_tags($_GET['ref'] ?? $_POST['booking_reference'] ?? ''));
 $referenceResult = null;
 $referenceError = '';
@@ -58,19 +128,33 @@ if ($ready && $referenceQuery !== '') {
 
 if ($ready && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['enquire'])) {
     $name = trim(strip_tags($_POST['name'] ?? ''));
-    $phone = preg_replace('/\D+/', '', trim(strip_tags($_POST['phone'] ?? '')));
+    $phone = $portalBooking ? $portalPhone : preg_replace('/\D+/', '', trim(strip_tags($_POST['phone'] ?? '')));
     $whatsapp = preg_replace('/\D+/', '', trim(strip_tags($_POST['whatsapp_number'] ?? '')));
     $email = trim(strip_tags($_POST['email'] ?? ''));
+    $submittedBirthDate = $_POST['date_of_birth'] ?? null;
+    $dateOfBirth = is_string($submittedBirthDate) ? trim($submittedBirthDate) : '';
+    $birthDateForStorage = null;
+    $birthDateError = '';
+    try {
+        $birthDateForStorage = normalize_date_of_birth($submittedBirthDate);
+        $dateOfBirth = $birthDateForStorage ?? '';
+    } catch (RuntimeException $e) {
+        $birthDateError = $e->getMessage();
+    }
+    $leadSource = trim(strip_tags($_POST['lead_source'] ?? ''));
+    $occupation = trim(strip_tags($_POST['occupation'] ?? ''));
     $pin = preg_replace('/\D+/', '', trim(strip_tags($_POST['pin_code'] ?? '')));
     $area = trim(strip_tags($_POST['area_from'] ?? ''));
     $city = trim(strip_tags($_POST['city_district'] ?? ''));
     $state = trim(strip_tags($_POST['client_state'] ?? ''));
-    $eventType = trim(strip_tags($_POST['event_type'] ?? ''));
+    $eventType = is_string($_POST['event_type'] ?? null) ? trim($_POST['event_type']) : '';
     $guests = trim(strip_tags($_POST['guests'] ?? ''));
     $packageId = (int) ($_POST['package_id'] ?? 0);
     $note = trim(strip_tags($_POST['note'] ?? ''));
-    $referralInput = trim(strip_tags($_POST['referred_by_reference'] ?? ''));
+    $submittedReferral = $_POST['referred_by_reference'] ?? '';
+    $referralInput = is_string($submittedReferral) ? trim(strip_tags($submittedReferral)) : '';
     $referredBy = $referralInput !== '' ? (resolve_referral_reference($referralInput) ?? '') : '';
+    $referralField = $referredBy !== '' ? $referredBy : $referralInput;
     $acceptedTermIds = array_map('intval', (array) ($_POST['accept_terms'] ?? []));
     $requiredTermIds = array_map(static fn ($term) => (int) $term['id'], $bookingRequiredTerms);
     $acceptedRequiredIds = array_intersect($requiredTermIds, $acceptedTermIds);
@@ -82,28 +166,42 @@ if ($ready && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['enquire']))
     ], $bookingRequiredTerms), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     $requestedDate = DateTimeImmutable::createFromFormat('!Y-m-d', $selectedDate);
     $guestCount = (int) $guests;
-    $returningCustomer=returning_customer_context($phone);
-    $duplicateContactMessage = duplicate_booking_contact_message($phone, $email, null, $whatsapp, false, $returningCustomer['phone'] ?? '');
+    $returningCustomer = $portalBooking
+        ? ['phone' => $portalPhone, 'booking_id' => $previousBooking['id'] ?? null]
+        : returning_customer_context($phone);
+    if (!$portalBooking) {
+        $accountMatches = client_booking_contact_matches($phone, $email);
+    }
+    $duplicateContactMessage = duplicate_booking_contact_message(
+        $phone, $email, null, $whatsapp, false, $returningCustomer['phone'] ?? '', $portalBooking ? null : $selectedDate
+    );
 
     $check = db()->prepare("SELECT COUNT(*) FROM event_bookings WHERE event_date = ? AND booking_status <> 'cancelled'");
     $check->execute([$selectedDate]);
     $referrerExists = $referralInput === '' || $referredBy !== '';
 
     $spacingError=required_leading_space_error($_POST,['name'=>'Full name','phone'=>'Mobile number','email'=>'Email','pin_code'=>'PIN code','guests'=>'Expected guests','event_date'=>'Event date','event_date_visible'=>'Event date','event_type'=>'Occasion','package_id'=>'Package']);
-    if ($spacingError !== '') {
+    if (in_array(true, $accountMatches, true)) {
+        $formError = 'Your account already exists.';
+    } elseif ($spacingError !== '') {
         $formError = $spacingError;
-    } elseif ($returningCustomer && !hash_equals(referral_csrf_token(),(string)($_POST['customer_token'] ?? ''))) {
-        $formError = 'Your customer verification session changed. Refresh the page and load your details again.';
+    } elseif (!is_string($_POST['customer_token'] ?? null)
+        || !hash_equals($portalBooking ? client_csrf_token() : referral_csrf_token(), $_POST['customer_token'])) {
+        $formError = 'Your booking form expired. Refresh the page and try again.';
     } elseif ($name === '' || $phone === '' || $email === '' || $pin === '' || $selectedDate === '' || $eventType === '' || $guests === '') {
         $formError = 'Please complete all required fields and select an available date.';
+    } elseif (!in_array($eventType, $occasionOptions, true)) {
+        $formError = 'Please select an occasion from the list.';
     } elseif (!preg_match('/^\d{10}$/', $phone)) {
         $formError = 'Please enter a valid 10-digit mobile number.';
     } elseif ($whatsapp !== '' && !preg_match('/^\d{10}$/', $whatsapp)) {
         $formError = 'Please enter a valid 10-digit WhatsApp number.';
     } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL) || strpos($email, '@') === false) {
         $formError = 'Please enter a valid email address with @.';
+    } elseif ($birthDateError !== '') {
+        $formError = $birthDateError;
     } elseif ($duplicateContactMessage !== '') {
-        $formError = 'This contact is already used.';
+        $formError = $portalBooking ? 'This contact is already used by another customer.' : 'This contact is already used for the selected date.';
     } elseif (!preg_match('/^\d{6}$/', $pin)) {
         $formError = 'Please enter a valid 6-digit PIN code.';
     } elseif ($guestCount < 1) {
@@ -128,6 +226,14 @@ if ($ready && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['enquire']))
         try {
         db()->beginTransaction();
         db()->query("SELECT setting_key FROM rate_card_settings WHERE setting_key='referral_code_usage_limit' FOR UPDATE")->fetch();
+        if (!$portalBooking) {
+            $accountMatches = client_booking_contact_matches($phone, $email);
+            if (in_array(true, $accountMatches, true)) {
+                throw new RuntimeException('Your account already exists.');
+            }
+        } elseif (duplicate_booking_contact_message($phone, $email, null, $whatsapp, false, $portalPhone, null, true) !== '') {
+            throw new RuntimeException('This contact is already used by another customer.');
+        }
         $dateLock=db()->prepare("SELECT id FROM event_bookings WHERE event_date=? AND booking_status<>'cancelled' LIMIT 1 FOR UPDATE");
         $dateLock->execute([$selectedDate]);
         if($dateLock->fetchColumn())throw new RuntimeException('This date is already on hold or booked. Please choose another available date.');
@@ -136,8 +242,8 @@ if ($ready && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['enquire']))
 	        $referrerBonus = $referredBy !== '' ? referral_referrer_bonus_for($referredBy) : 0;
 	        $newMemberBonus = $referredBy !== '' ? referral_new_member_bonus_default() : 0;
 	        $stmt = db()->prepare("INSERT INTO event_bookings
-	            (booking_reference, referred_by_reference, client_name, phone, whatsapp_number, email, pin_code, area_from, city_district, client_state, event_date, event_type, guests, package_id, note, accepted_terms_snapshot, payment_status, proposal_amount, referral_eligible, referral_referrer_bonus, referral_referred_bonus, created_by)
-	            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'public')");
+            (booking_reference, referred_by_reference, client_name, phone, whatsapp_number, email, date_of_birth, occupation, pin_code, area_from, city_district, client_state, lead_source, event_date, event_type, guests, package_id, note, accepted_terms_snapshot, payment_status, proposal_amount, referral_eligible, referral_referrer_bonus, referral_referred_bonus, created_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'public')");
 	        $stmt->execute([
 	            $bookingReference,
 	            $referredBy ?: null,
@@ -145,10 +251,13 @@ if ($ready && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['enquire']))
             $phone,
             $whatsapp ?: null,
             $email ?: null,
+            $birthDateForStorage,
+            $occupation ?: null,
             $pin,
             $area ?: null,
             $city ?: null,
             $state ?: null,
+            $leadSource ?: null,
             $selectedDate,
             $eventType,
             $guests ?: null,
@@ -156,34 +265,49 @@ if ($ready && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['enquire']))
             $note ?: null,
 	            $acceptedTermsSnapshot,
 	            'pending',
-	            null,
+	            $package['price'],
 	            $referredBy !== '' ? 1 : 0,
 	            $referrerBonus,
 	            $newMemberBonus,
 	        ]);
         $bookingId = (int) db()->lastInsertId();
-        if($returningCustomer){
+        if (!empty($returningCustomer['booking_id'])) {
             db()->prepare('UPDATE event_bookings SET returning_customer_booking_id=? WHERE id=?')->execute([$returningCustomer['booking_id'],$bookingId]);
         }
         $ownReferralCode = member_referral_code($bookingId);
         save_booking_referral($bookingId, $referralInput);
         db()->commit();
         unset($_SESSION['returning_customer']);
-        notify_public_booking($bookingId);
-        $message = "Hi Anantha Event Lawns, I submitted enquiry {$bookingReference}.\n"
-                 . "Name: {$name}\nMobile: {$phone}\nWhatsApp: " . ($whatsapp ?: $phone) . "\n"
-	                 . "Email: " . ($email ?: 'Not shared') . "\nPIN: {$pin}\n"
-	                 . "Area: " . ($area ?: 'Not shared') . "\nCity/District: " . ($city ?: 'Not shared') . "\nState: " . ($state ?: 'Not shared') . "\n"
-	                 . "Referred by: " . ($referredBy ?: 'Not shared') . "\n"
-	                 . "Date: {$selectedDate}\nOccasion: {$eventType}\nGuests: {$guests}\n"
-                 . "Package: {$package['package_name']} - {$package['guest_range']}\n"
-                 . "Please verify my mobile number and share the quotation.";
+        try {
+            notify_public_booking($bookingId);
+        } catch (Throwable $e) {
+            error_log('Anantha mail: booking confirmation could not be queued.');
+        }
+        if ($portalBooking) {
+            $_SESSION['client_booking_notice'] = ['id' => $bookingId, 'reference' => $bookingReference];
+            client_redirect('client-dashboard.php#booking-' . $bookingId, 303);
+        }
+        $eventDateLabel = $requestedDate->format('d F Y');
+        $amountLabel = $package['price'] !== null ? 'Rs ' . number_format((float) $package['price'], 2) : 'To be confirmed';
+        $message = "Hello Anantha Event Lawns,\n\n"
+                 . "I have submitted an enquiry.\n\n"
+                 . "Name: {$name}\n"
+                 . "Event type: {$eventType}\n"
+                 . "Event date: {$eventDateLabel}\n"
+                 . "No. of guests: {$guests}\n"
+                 . "Amount: {$amountLabel}\n"
+                 . "Reference ID: {$bookingReference}\n\n"
+                 . "Please share the quotation.";
         $waLink = 'https://wa.me/' . WHATSAPP_NUMBER . '?text=' . rawurlencode($message);
-        $success = 'Your enquiry is saved. Reference: ' . $bookingReference . '. Send it on WhatsApp to verify your mobile number and receive the quotation. Your referral code: ' . $ownReferralCode['code'] . '.';
+        $_SESSION['availability_submission'] = [
+            'reference_id' => $bookingReference,
+            'whatsapp_link' => $waLink,
+        ];
+        redirect(app_url('availability.php') . '#enquiry');
         } catch (Throwable $e) {
             if (db()->inTransaction()) db()->rollBack();
             $bookingReference = '';
-            $formError = $e instanceof RuntimeException && !($e instanceof PDOException) ? $e->getMessage() : 'We could not save your enquiry. Please check your details and try again.';
+        $formError = $e instanceof RuntimeException && !($e instanceof PDOException) ? $e->getMessage() : 'We could not save your enquiry. Please check your details and try again.';
         }
     }
 }
@@ -192,10 +316,10 @@ $bookedByDate = [];
 if ($ready) {
     $start = $month->format('Y-m-01');
     $end = $month->format('Y-m-t');
-    $stmt = db()->prepare("SELECT event_date, booking_status FROM event_bookings WHERE event_date BETWEEN ? AND ? AND booking_status <> 'cancelled'");
+    $stmt = db()->prepare("SELECT event_date, booking_status, payment_status FROM event_bookings WHERE event_date BETWEEN ? AND ? AND booking_status <> 'cancelled'");
     $stmt->execute([$start, $end]);
     foreach ($stmt->fetchAll() as $row) {
-        $bookedByDate[$row['event_date']] = in_array($row['booking_status'], ['confirmed', 'event_happening', 'event_over'], true) ? 'confirmed' : 'hold';
+        $bookedByDate[$row['event_date']] = booking_calendar_status($row['booking_status'], $row['payment_status']) === 'booked' ? 'confirmed' : 'hold';
     }
 }
 
@@ -218,10 +342,13 @@ if ($selectedDate) {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Check Availability | <?php echo h(SITE_NAME); ?></title>
-<link rel="icon" href="<?php echo h(app_url('assets/logo.jpeg', '')); ?>">
+<?php include __DIR__ . '/includes/brand_icons.php'; ?>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<?php if ($success || !$portalBooking): ?>
+<link rel="stylesheet" href="<?php echo h(app_url('assets/enquiry-confirmation.css')); ?>">
+<?php endif; ?>
 <style>
 :root{--deep:#142f28;--leaf:#2e6b58;--gold:#d9a050;--paper:#f8f3e8;--ink:#1b2a24;--muted:#65736c;--line:rgba(20,47,40,.14);--cream:#e4dac3;--green:#2e6b58;--yellow:#d9a050;--red:#bd453d;--gray:#918b80;--shadow:0 26px 64px -36px rgba(20,47,40,.62)}
 *{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;font-family:'Inter',sans-serif;background:linear-gradient(180deg,#fffaf0 0,#f8f3e8 62%,#eef5ef 100%);color:var(--ink);overflow-x:hidden}a{text-decoration:none;color:inherit}.container,.wrap{width:min(1180px,calc(100% - 36px));margin:auto}
@@ -248,6 +375,7 @@ header{position:fixed;top:0;left:0;right:0;z-index:100;padding:18px 0;transition
 #submitEnquiry{min-height:54px;border-radius:4px;font-size:1rem;letter-spacing:0}
 #submitEnquiry:not(:disabled):hover{background:#f1cf8f;transform:translateY(-1px)}
 #submitEnquiry:disabled{cursor:not-allowed;opacity:.55}
+#enquiry input[data-account-match] { border-color: #648570; box-shadow: 0 0 0 1px #648570; }
 @media(max-width:980px){.screen{width:min(100% - 26px,900px)}}
 .required-mark{color:var(--red)}
 .returning-customer{margin:0 0 16px;padding:12px 14px;border:1px solid #dfdfcf;border-radius:8px;background:#fbfaf5}.returning-customer summary{cursor:pointer;color:var(--deep);font-size:14px;font-weight:600}.returning-customer p{font-size:13px;margin:10px 0;color:var(--muted)}.returning-lookup-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:start}.returning-lookup-row .btn{margin-top:25px;min-height:48px}.returning-customer #returningStatus:empty{display:none}.returning-customer #returningStatus{color:#176244}.returning-customer input[aria-invalid=true]{border-color:#c44d43}@media(max-width:560px){.returning-lookup-row{grid-template-columns:1fr}.returning-lookup-row .btn{margin-top:0;width:100%}}
@@ -260,52 +388,113 @@ header{position:fixed;top:0;left:0;right:0;z-index:100;padding:18px 0;transition
   <div class="wrap">
     <div class="eyebrow">Enquire</div>
     <h1>Check availability</h1>
-    <p>One form. Pricing appears once your mobile number is verified.</p>
+    <p><?= $portalBooking ? 'Choose your event date and package to request a booking.' : 'One form. Pricing appears once your mobile number is verified.' ?></p>
   </div>
 </section>
 
 <main class="wrap screen">
-  <?php if (!$ready): ?><div class="msg err">Database is not ready. Import database.sql in phpMyAdmin to enable bookings.</div><?php endif; ?>
+  <?php if (!$ready): ?><div class="msg err">Online bookings are temporarily unavailable. Please try again later.</div><?php endif; ?>
   <section class="flow">
     <div class="panel">
+      <?php if ($portalBooking): ?><p><a href="<?= h(app_url('client-dashboard.php')) ?>">Back to my bookings</a></p><?php endif; ?>
       <h2>Your enquiry</h2>
-      <?php if ($formError): ?><div class="msg err"><?php echo h($formError); ?></div><?php endif; ?>
-      <?php if ($success): ?><div class="msg ok"><?php echo h($success); ?></div><p style="margin-top:12px"><a class="btn gold" href="<?php echo h(app_url((string)($waLink), "")); ?>" target="_blank" rel="noopener">Verify on WhatsApp</a></p><?php endif; ?>
+      <?php if ($formError && !in_array(true, $accountMatches, true)): ?><div class="msg err"><?php echo h($formError); ?></div><?php endif; ?>
+      <?php if ($success): ?>
+        <button type="button" class="enquiry-confirmation-reopen" id="enquiryConfirmationReopen" aria-haspopup="dialog" aria-controls="enquiryConfirmation" hidden>View your enquiry confirmation</button>
+        <dialog open class="enquiry-confirmation" id="enquiryConfirmation" aria-labelledby="enquiryConfirmationTitle"<?php if ($waLink): ?> aria-describedby="enquiryConfirmationDescription"<?php endif; ?>>
+          <form method="dialog" class="enquiry-confirmation-card">
+            <button type="submit" class="enquiry-confirmation-close" aria-label="Close enquiry confirmation"><span aria-hidden="true">&times;</span></button>
+            <span class="enquiry-confirmation-check" aria-hidden="true"></span>
+            <h2 id="enquiryConfirmationTitle" tabindex="-1">Enquiry submitted!</h2>
+            <?php if ($savedReference !== ''): ?>
+              <div class="enquiry-confirmation-reference">
+                <span>Reference ID</span>
+                <strong><?php echo h($savedReference); ?></strong>
+              </div>
+            <?php endif; ?>
+            <?php if ($waLink): ?>
+              <p id="enquiryConfirmationDescription">Share your reference on WhatsApp to receive your quotation.</p>
+            <?php endif; ?>
+            <div class="enquiry-confirmation-actions">
+              <?php if ($waLink): ?>
+                <a class="enquiry-confirmation-whatsapp" href="<?php echo h($waLink); ?>" target="_blank" rel="noopener">Share on WhatsApp</a>
+              <?php endif; ?>
+              <button type="submit" class="enquiry-confirmation-done">Done</button>
+            </div>
+          </form>
+        </dialog>
+        <script>
+          (() => {
+            const dialog = document.getElementById('enquiryConfirmation');
+            if (typeof dialog.showModal !== 'function') return;
+            const reopen = document.getElementById('enquiryConfirmationReopen');
+            const title = document.getElementById('enquiryConfirmationTitle');
+            const openConfirmation = () => {
+              dialog.showModal();
+              title.focus();
+            };
+            reopen.addEventListener('click', openConfirmation);
+            dialog.addEventListener('close', () => reopen.focus());
+            dialog.removeAttribute('open');
+            reopen.hidden = false;
+            openConfirmation();
+          })();
+        </script>
+      <?php endif; ?>
 
-	      <form method="POST" action="#enquiry" id="enquiry">
-	        <input type="hidden" name="customer_token" value="<?php echo h(referral_csrf_token()); ?>">
+      <form method="POST" action="#enquiry" id="enquiry" enctype="multipart/form-data">
+	        <input type="hidden" name="customer_token" value="<?php echo h($portalBooking ? client_csrf_token() : referral_csrf_token()); ?>">
 	        <input type="hidden" name="event_date" id="eventDate" value="<?php echo h($selectedDate); ?>">
 	        <div class="form-grid">
 	          <div class="field-group">
-	            <div class="field-group-title"><strong>Contact details</strong><span>We use this to call and verify on WhatsApp.</span></div>
-	            <details class="returning-customer" id="returningCustomer">
-	              <summary>Booked with us before? Load your contact details</summary>
-	              <p>Enter your mobile number below and your previous booking reference to verify your details. This enquiry will be saved as a new booking.</p>
-	              <div class="returning-lookup-row">
-	                <label>Previous booking reference<input id="returningReference" autocomplete="off" aria-describedby="returningError" placeholder="Please enter previous booking reference"><span id="returningError" class="form-field-error" role="alert" hidden></span></label>
-	                <button type="button" class="btn" id="loadCustomerDetails">Load my details</button>
-	              </div>
-	              <p id="returningStatus" role="status" aria-live="polite"></p>
-	            </details>
+	            <div class="field-group-title"><strong>Event details</strong><span>Date, occasion, guests and package.</span></div>
 	            <div class="form-grid">
-		              <label>Mobile number <span class="required-mark" aria-hidden="true">*</span><input type="tel" name="phone" id="phoneInput" required inputmode="numeric" pattern="[0-9]{10}" maxlength="10" autocomplete="tel" value="<?php echo h($phone); ?>" placeholder="10-digit mobile"><span class="field-warning err" id="contactWarning"></span></label>
-			              <label>Full name <span class="required-mark" aria-hidden="true">*</span><input name="name" required value="<?php echo h($name); ?>" placeholder="Please enter full name"></label>
-					              <label>WhatsApp number (optional)<input type="tel" name="whatsapp_number" id="whatsappInput" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" autocomplete="tel" value="<?php echo h($whatsapp); ?>" placeholder="WhatsApp number"><span class="same-number"><input type="checkbox" id="sameAsMobile"> Same as mobile number</span><span class="field-warning err" id="whatsappWarning"></span></label>
-				              <label>Email <span class="required-mark" aria-hidden="true">*</span><input type="email" name="email" id="emailInput" required autocomplete="email" value="<?php echo h($email); ?>" placeholder="name@example.com"><span class="field-warning err" id="emailWarning"></span></label>
-			              <label>PIN code <span class="required-mark" aria-hidden="true">*</span><input type="tel" name="pin_code" id="pinCode" required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" value="<?php echo h($pin); ?>" placeholder="Please enter PIN code"><span class="hint" id="pinHint">Area, city and state auto-fill after 6 digits.</span></label>
-		              <label>Area<input name="area_from" id="areaFrom" list="areaOptions" value="<?php echo h($area); ?>" placeholder="Kommadi"><datalist id="areaOptions"></datalist></label>
-			              <label>City / district<input name="city_district" id="cityDistrict" value="<?php echo h($city); ?>" placeholder="Visakhapatnam"></label>
-			              <label>State<input name="client_state" id="clientState" value="<?php echo h($state); ?>" placeholder="Andhra Pradesh"></label>
-				              <label class="full">Referral code / member phone<input name="referred_by_reference" value="<?php echo h($referredBy); ?>" placeholder="Please enter referral code or member phone"><span class="hint">Optional. Enter a current referral code or member phone<?php echo $referralEligibilityDays > 0 ? ' within ' . (int) $referralEligibilityDays . ' days of their event' : ''; ?>.</span></label>
+			              <label class="full">Event date <span class="required-mark" aria-hidden="true">*</span><input type="date" name="event_date_visible" id="eventDateVisible" required min="<?php echo h($today->format('Y-m-d')); ?>" value="<?php echo h($selectedDate); ?>" aria-describedby="eventDateHint eventDateWarning"><span class="hint" id="eventDateHint">Choose a date, or pick one from the month below.</span><span class="field-warning err" id="eventDateWarning" aria-live="polite"></span></label>
+	              <label>Occasion <span class="required-mark" aria-hidden="true">*</span><select name="event_type" required><option value="">Select an occasion</option><?php foreach ($occasionOptions as $type): ?><option value="<?php echo h($type); ?>" <?php echo $eventType === $type ? 'selected' : ''; ?>><?php echo h($type); ?></option><?php endforeach; ?></select></label>
+		              <label>Expected guests <span class="required-mark" aria-hidden="true">*</span><input type="number" min="1" max="<?php echo (int) $maxCapacity; ?>" name="guests" id="guestInput" required value="<?php echo h($guests); ?>" placeholder="300"><span class="hint">Maximum <?php echo (int) $maxCapacity; ?> guests allowed.</span><span class="field-warning err" id="guestWarning"></span></label>
+                  <label>Package <span class="required-mark" aria-hidden="true">*</span>
+                    <select name="package_id" id="packageSelect" required>
+                      <option value="">Auto selected by guests</option>
+                      <?php foreach ($packages as $package): ?>
+                        <?php
+                          $rule = $packageRules[(int) $package['id']];
+                          $label = $package['package_name'] . ' - ' . $package['guest_range'];
+                          if ($portalBooking && $package['price'] !== null) {
+                              $label .= ' - Rs ' . number_format((float) $package['price'], 2);
+                          }
+                        ?>
+                        <option value="<?= (int) $package['id'] ?>" data-min="<?= (int) $rule['min'] ?>" data-max="<?= (int) $rule['max'] ?>" <?= $packageId === (int) $package['id'] ? 'selected' : '' ?>><?= h($label) ?></option>
+                      <?php endforeach; ?>
+                    </select>
+                    <span class="hint">This updates automatically from guest count.</span>
+                    <span class="field-warning err" id="packageWarning"></span>
+                  </label>
 		            </div>
 	          </div>
 	          <div class="field-group">
-	            <div class="field-group-title"><strong>Event details</strong><span>Date, occasion, guests and package.</span></div>
+	            <div class="field-group-title"><strong>Contact details</strong><span>We use this to call and verify on WhatsApp.</span></div>
 	            <div class="form-grid">
-			              <label class="full">Event date <span class="required-mark" aria-hidden="true">*</span><input type="date" name="event_date_visible" id="eventDateVisible" required min="<?php echo h($today->format('Y-m-d')); ?>" value="<?php echo h($selectedDate); ?>"><span class="hint" id="eventDateHint">Choose a date, or pick one from the month below.</span><span class="field-warning err" id="eventDateWarning"></span></label>
-	              <label>Occasion <span class="required-mark" aria-hidden="true">*</span><select name="event_type" required><option value="">Select an occasion</option><?php foreach (['Wedding','Reception','Engagement','Haldi','Mehendi','Sangeet','Birthday','Anniversary','Family celebration','Corporate gathering'] as $type): ?><option value="<?php echo h($type); ?>" <?php echo $eventType === $type ? 'selected' : ''; ?>><?php echo h($type); ?></option><?php endforeach; ?></select></label>
-		              <label>Expected guests <span class="required-mark" aria-hidden="true">*</span><input type="number" min="1" max="<?php echo (int) $maxCapacity; ?>" name="guests" id="guestInput" required value="<?php echo h($guests); ?>" placeholder="300"><span class="hint">Maximum <?php echo (int) $maxCapacity; ?> guests allowed.</span><span class="field-warning err" id="guestWarning"></span></label>
-	              <label>Package <span class="required-mark" aria-hidden="true">*</span><select name="package_id" id="packageSelect" required><option value="">Auto selected by guests</option><?php foreach ($packages as $package): ?><?php $rule = $packageRules[(int) $package['id']]; ?><option value="<?php echo (int) $package['id']; ?>" data-description="<?php echo h($package['discount_reason'] ?? ''); ?>" data-range="<?php echo h($package['guest_range']); ?>" data-min="<?php echo (int) $rule['min']; ?>" data-max="<?php echo (int) $rule['max']; ?>" <?php echo $packageId === (int) $package['id'] ? 'selected' : ''; ?>><?php echo h($package['package_name'] . ' - ' . $package['guest_range']); ?></option><?php endforeach; ?></select><span class="hint">This updates automatically from guest count.</span><span class="field-warning err" id="packageWarning"></span></label>
+		              <label>Mobile number <span class="required-mark" aria-hidden="true">*</span><input type="tel" name="phone" id="phoneInput" required inputmode="numeric" pattern="[0-9]{10}" maxlength="10" autocomplete="tel" value="<?php echo h($phone); ?>" placeholder="10-digit mobile" <?= $portalBooking ? 'readonly' : '' ?> <?= $accountMatches['phone'] ? 'data-account-match aria-invalid="true" aria-describedby="existingAccountTitle"' : '' ?>><span class="field-warning err" id="contactWarning"></span></label>
+			              <label>Full name <span class="required-mark" aria-hidden="true">*</span><input name="name" required value="<?php echo h($name); ?>" placeholder="Please enter full name"></label>
+					              <label>WhatsApp number (optional)<input type="tel" name="whatsapp_number" id="whatsappInput" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" autocomplete="tel" value="<?php echo h($whatsapp); ?>" placeholder="WhatsApp number"><span class="same-number"><input type="checkbox" id="sameAsMobile"> Same as mobile number</span><span class="field-warning err" id="whatsappWarning"></span></label>
+              <label>Email <span class="required-mark" aria-hidden="true">*</span><input type="email" name="email" id="emailInput" required autocomplete="email" value="<?php echo h($email); ?>" placeholder="name@example.com" <?= $accountMatches['email'] ? 'data-account-match aria-invalid="true" aria-describedby="existingAccountTitle"' : '' ?>><span class="field-warning err" id="emailWarning"></span></label>
+              <?php if (!$portalBooking): ?>
+                <button type="button" class="enquiry-confirmation-reopen existing-account-reopen" id="existingAccountReopen" aria-haspopup="dialog" aria-controls="existingAccount" hidden>View login options</button>
+              <?php endif; ?>
+              <label>Date of birth (optional)<input type="date" name="date_of_birth" autocomplete="bday" max="<?= h(latest_date_of_birth()) ?>" value="<?= h($dateOfBirth) ?>"></label>
+              <label>Occupation<input name="occupation" value="<?php echo h($occupation); ?>" placeholder="Occupation"></label>
+              <label>Where did you hear about us?<select name="lead_source"><option value="">Please select</option><?php foreach ($leadSourceOptions as $source): ?><option value="<?php echo h($source); ?>" <?php echo $leadSource === $source ? 'selected' : ''; ?>><?php echo h($source); ?></option><?php endforeach; ?></select></label>
+			              <div class="pin-code-field">
+			                <label>PIN code <span class="required-mark" aria-hidden="true">*</span><input type="tel" name="pin_code" id="pinCode" data-pin-lookup="<?php echo h(app_url('api/pincode.php')); ?>" aria-describedby="pinHint" required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" value="<?php echo h($pin); ?>" placeholder="Please enter PIN code"></label>
+			                <span class="hint" id="pinHint" role="status">Enter 6 digits to look up your area.</span>
+			                <button type="button" class="pin-area-link" data-choose-pin-area aria-haspopup="dialog" aria-controls="pinAreaPicker" hidden>Choose an area</button>
+			              </div>
+		              <label>Area<input name="area_from" id="areaFrom" value="<?php echo h($area); ?>" placeholder="Kommadi"></label>
+			              <label>City / district<input name="city_district" id="cityDistrict" value="<?php echo h($city); ?>" placeholder="Visakhapatnam"></label>
+			              <label>State<input name="client_state" id="clientState" value="<?php echo h($state); ?>" placeholder="Andhra Pradesh"></label>
+                  <?php if (!$portalBooking): ?>
+				              <label class="full">Referral code / member phone<input name="referred_by_reference" value="<?php echo h($referralField); ?>" placeholder="Please enter referral code or member phone"><span class="hint">Optional. Enter a current referral code or member phone<?php echo $referralEligibilityDays > 0 ? ' within ' . (int) $referralEligibilityDays . ' days of their event' : ''; ?>.</span></label>
+                  <?php endif; ?>
 		            </div>
 	          </div>
 	          <label class="full">Anything else we should know?<textarea name="note" rows="4" placeholder="Timing, rituals, food counters, decor notes"><?php echo h($note); ?></textarea></label>
@@ -324,8 +513,8 @@ header{position:fixed;top:0;left:0;right:0;z-index:100;padding:18px 0;transition
           <div class="cal-head">
             <div><div class="eyebrow">Event date</div><h2><?php echo h($firstDay->format('F Y')); ?></h2></div>
             <div class="arrows">
-              <?php if ($prevMonth >= $minMonth): ?><a href="?month=<?php echo h($prevMonth->format('Y-m')); ?>">&lsaquo;</a><?php endif; ?>
-              <a href="?month=<?php echo h($nextMonth->format('Y-m')); ?>">&rsaquo;</a>
+              <?php if ($prevMonth >= $minMonth): ?><a href="?<?= h($portalQuery) ?>month=<?php echo h($prevMonth->format('Y-m')); ?>">&lsaquo;</a><?php endif; ?>
+              <a href="?<?= h($portalQuery) ?>month=<?php echo h($nextMonth->format('Y-m')); ?>">&rsaquo;</a>
             </div>
           </div>
           <div class="cal-body">
@@ -339,27 +528,47 @@ header{position:fixed;top:0;left:0;right:0;z-index:100;padding:18px 0;transition
                   $isPast = $date < $today;
                   $bookedStatus = $bookedByDate[$dateValue] ?? '';
                   $class = $isPast ? 'past' : ($bookedStatus ?: 'available');
-                  $label = $isPast ? 'Blocked' : ($bookedStatus ? 'Booked' : 'Available');
+                  $label = $isPast ? 'Blocked' : ($bookedStatus === 'confirmed' ? 'Booked' : ($bookedStatus === 'hold' ? 'On hold' : 'Available'));
                 ?>
                 <?php if ($class === 'available'): ?>
-                  <a class="day available<?php echo $selectedDate === $dateValue ? ' selected' : ''; ?>" data-date="<?php echo h($dateValue); ?>" href="?month=<?php echo h($month->format('Y-m')); ?>&date=<?php echo h($dateValue); ?>#enquiry"><span class="num"><?php echo $day; ?></span><span class="tag">Available</span></a>
+                  <a class="day available<?php echo $selectedDate === $dateValue ? ' selected' : ''; ?>" data-date="<?php echo h($dateValue); ?>" href="?<?= h($portalQuery) ?>month=<?php echo h($month->format('Y-m')); ?>&date=<?php echo h($dateValue); ?>#enquiry"><span class="num"><?php echo $day; ?></span><span class="tag">Available</span></a>
                 <?php else: ?>
                   <span class="day <?php echo h($class); ?>"><span class="num"><?php echo $day; ?></span><span class="tag"><?php echo h($label); ?></span></span>
                 <?php endif; ?>
               <?php endfor; ?>
             </div>
           </div>
-          <div class="legend"><span><i class="dot green"></i>Available</span><span><i class="dot yellow"></i>Booked</span><span><i class="dot gray"></i>Past / blocked</span></div>
+          <div class="legend"><span><i class="dot green"></i>Available</span><span><i class="dot yellow"></i>Booked</span><span><i class="dot yellow"></i>On hold</span><span><i class="dot gray"></i>Past / blocked</span></div>
           <div class="calendar-note">One event is held per day, so a booking holds the whole date.</div>
         </div>
 
         <div class="selected-date"><span id="selectedDateLabel"><?php echo h($selectedLabel); ?></span><strong id="selectedDateState"><?php echo $selectedDate ? 'Selected' : 'Select an available date to continue'; ?></strong></div>
-        <p style="margin-top:18px"><button class="btn gold full" id="submitEnquiry" type="submit" name="enquire" value="1" <?php echo !$ready || !$selectedDate ? 'disabled' : ''; ?>>Submit Enquiry</button></p>
+        <p style="margin-top:18px"><button class="btn gold full" id="submitEnquiry" type="submit" name="enquire" value="1" <?php echo !$ready || !$selectedDate ? 'disabled' : ''; ?>><?= $portalBooking ? 'Request booking' : 'Submit Enquiry' ?></button></p>
       </form>
+      <?php if (!$portalBooking): ?>
+        <dialog class="enquiry-confirmation existing-account" id="existingAccount" aria-labelledby="existingAccountTitle" aria-describedby="existingAccountDescription">
+          <form method="dialog">
+            <button type="submit" class="enquiry-confirmation-close" aria-label="Close account notice"><span aria-hidden="true">&times;</span></button>
+            <div class="existing-account-content">
+              <span class="existing-account-icon" aria-hidden="true"></span>
+              <h2 id="existingAccountTitle">Your account already exists</h2>
+              <p id="existingAccountDescription">Sign in with the mobile number from your previous booking to book another event.</p>
+            </div>
+            <div class="existing-account-actions">
+              <a class="existing-account-login" href="<?= h(app_url('client-login.php')) ?>" autofocus>Login <span aria-hidden="true">&rarr;</span></a>
+              <button type="submit" class="enquiry-confirmation-done" value="edit">Edit contact details</button>
+            </div>
+          </form>
+        </dialog>
+        <?php if (in_array(true, $accountMatches, true)): ?>
+          <noscript><p class="msg err">Your account already exists. <a href="<?= h(app_url('client-login.php')) ?>">Login</a> with the mobile number from your previous booking.</p></noscript>
+        <?php endif; ?>
+      <?php endif; ?>
     </div>
 	  </section>
 </main>
 <?php include __DIR__ . '/includes/public_footer.php'; ?>
+<?php include __DIR__ . '/includes/pin-area-picker.php'; ?>
 <?php include __DIR__ . '/includes/chatbot.php'; ?>
 
 <script>
@@ -381,7 +590,6 @@ header{position:fixed;top:0;left:0;right:0;z-index:100;padding:18px 0;transition
   navBackdrop.addEventListener('click', () => setMenuOpen(false));
   navLinks.querySelectorAll('a').forEach(a => a.addEventListener('click', () => setMenuOpen(false)));
 
-  const enquiryForm = document.getElementById('enquiry');
   const eventDate = document.getElementById('eventDate');
   const eventDateVisible = document.getElementById('eventDateVisible');
   const eventDateHint = document.getElementById('eventDateHint');
@@ -389,37 +597,23 @@ header{position:fixed;top:0;left:0;right:0;z-index:100;padding:18px 0;transition
   const selectedDateLabel = document.getElementById('selectedDateLabel');
   const selectedDateState = document.getElementById('selectedDateState');
 	  const submitEnquiry = document.getElementById('submitEnquiry');
+  const existingAccount = document.getElementById('existingAccount');
+  const existingAccountReopen = document.getElementById('existingAccountReopen');
+  const hasAccountMatch = () => Boolean(document.querySelector('#enquiry [data-account-match]'));
 	  const requiredTerms = Array.from(document.querySelectorAll('input[name="accept_terms[]"]'));
-	  const displayedMonth = '<?php echo h($month->format('Y-m')); ?>';
+		  let displayedMonth = '<?php echo h($month->format('Y-m')); ?>';
 	  const availabilityReady = <?php echo $ready ? 'true' : 'false'; ?>;
+  const calendarQuery = <?= json_encode($portalQuery) ?>;
 	  const termsAccepted = () => requiredTerms.length === 0 || requiredTerms.every(term => term.checked);
   const updateSubmitState = () => {
-    submitEnquiry.disabled = !availabilityReady || !eventDate.value || !termsAccepted();
+    submitEnquiry.disabled = !availabilityReady || !eventDate.value || !termsAccepted()
+      || hasAccountMatch();
   };
   const setEventDateWarning = (message = '') => {
     eventDateWarning.textContent = message;
     eventDateWarning.classList.toggle('show', message !== '');
   };
-  const savedForm = sessionStorage.getItem('ananthaEnquiryForm');
-  if (savedForm) {
-    try {
-      const savedFields = JSON.parse(savedForm);
-      savedFields.forEach(({ name, value, checked }) => {
-        if (name === 'event_date' || name === 'event_date_visible' || name === 'customer_token') return;
-        const field = enquiryForm.elements.namedItem(name);
-        if (!field || field instanceof RadioNodeList) return;
-        if (field.type === 'checkbox' || field.type === 'radio') field.checked = checked;
-        else field.value = value;
-      });
-    } catch (error) {
-      // Ignore stale browser data and continue with the server-rendered form.
-    }
-    sessionStorage.removeItem('ananthaEnquiryForm');
-  }
-  const saveEnquiryBeforeMonthChange = () => {
-    const fields = Array.from(enquiryForm.elements).filter(field => field.name && field.name !== 'event_date' && field.name !== 'event_date_visible' && field.name !== 'customer_token');
-    sessionStorage.setItem('ananthaEnquiryForm', JSON.stringify(fields.map(field => ({ name: field.name, value: field.value, checked: field.checked }))));
-  };
+  let calendarRequest;
   const clearSelectedDate = (message = 'Select an available date to continue', showWarning = false) => {
     eventDate.value = '';
     document.querySelectorAll('.day.available.selected').forEach(day => day.classList.remove('selected'));
@@ -428,7 +622,7 @@ header{position:fixed;top:0;left:0;right:0;z-index:100;padding:18px 0;transition
 	    setEventDateWarning(showWarning ? message : '');
 		    updateSubmitState();
 	  };
-  const selectEventDate = (value, updateUrl = true) => {
+	  const selectEventDate = (value, updateUrl = true) => {
     const calendarDay = document.querySelector('.day.available[data-date="' + value + '"]');
 	    if (!calendarDay) {
 	      clearSelectedDate('This date is blocked, on hold or booked', true);
@@ -446,30 +640,82 @@ header{position:fixed;top:0;left:0;right:0;z-index:100;padding:18px 0;transition
 	    eventDateHint.textContent = 'This date is selected in the calendar below.';
 	    setEventDateWarning('');
 		    updateSubmitState();
-    if (updateUrl) history.replaceState(null, '', '?month=' + displayedMonth + '&date=' + value + '#enquiry');
+    if (updateUrl) history.replaceState(null, '', '?' + calendarQuery + 'month=' + displayedMonth + '&date=' + value + '#enquiry');
     return true;
+	  };
+  const loadAvailabilityCalendar = async (month, requestedDate = '') => {
+    calendarRequest?.abort();
+    const request = new AbortController();
+    calendarRequest = request;
+    const url = '?' + calendarQuery + 'month=' + encodeURIComponent(month) + '#enquiry';
+    eventDateHint.textContent = 'Checking availability…';
+    setEventDateWarning('');
+    try {
+      const response = await fetch(url, { cache: 'no-store', signal: request.signal, headers: { 'X-Requested-With': 'fetch' } });
+      if (!response.ok) throw new Error('Calendar could not be loaded');
+      const nextCalendar = new DOMParser().parseFromString(await response.text(), 'text/html').querySelector('.calendar');
+      if (!nextCalendar) throw new Error('Calendar markup missing');
+      if (request.signal.aborted || (requestedDate && requestedDate !== eventDateVisible.value)) return;
+
+      document.querySelector('.calendar').replaceWith(nextCalendar);
+      displayedMonth = month;
+      history.replaceState(null, '', url);
+      if (requestedDate) selectEventDate(requestedDate);
+      else if (eventDate.value.slice(0, 7) === month) selectEventDate(eventDate.value);
+      else {
+        clearSelectedDate();
+        eventDateHint.textContent = 'Choose a date, or pick one from the month below.';
+      }
+    } catch (error) {
+      if (request.signal.aborted) return;
+      eventDateHint.textContent = 'The calendar could not be loaded.';
+      setEventDateWarning('Please try checking the date again.');
+    } finally {
+      if (calendarRequest === request) calendarRequest = null;
+    }
   };
-	  document.querySelectorAll('.day.available[data-date]').forEach(day => {
-	    day.addEventListener('click', event => {
-	      event.preventDefault();
-	      selectEventDate(day.dataset.date);
-		  });
-	  });
-	  requiredTerms.forEach(term => term.addEventListener('change', updateSubmitState));
-  eventDateVisible.addEventListener('change', () => {
+  document.addEventListener('click', (event) => {
+    const day = event.target.closest('.day.available[data-date]');
+    const monthLink = event.target.closest('.cal-head .arrows a');
+    if (day) {
+      event.preventDefault();
+      calendarRequest?.abort();
+      selectEventDate(day.dataset.date);
+    } else if (monthLink) {
+      event.preventDefault();
+      loadAvailabilityCalendar(new URL(monthLink.href).searchParams.get('month'));
+    }
+  });
+  requiredTerms.forEach(term => term.addEventListener('change', updateSubmitState));
+  const checkTypedEventDate = (keyboard = false) => {
+    calendarRequest?.abort();
     const value = eventDateVisible.value;
-    if (!value) {
-      clearSelectedDate();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      clearSelectedDate(keyboard || value ? 'Please enter a complete event date.' : undefined, keyboard || Boolean(value));
       eventDateHint.textContent = 'Choose a date, or pick one from the month below.';
+      return;
+    }
+    if (value < eventDateVisible.min) {
+      clearSelectedDate('Please choose today or a future date.', true);
+      eventDateHint.textContent = 'Choose an upcoming date from the calendar.';
       return;
     }
     const chosenMonth = value.slice(0, 7);
     if (chosenMonth !== displayedMonth) {
-      saveEnquiryBeforeMonthChange();
-      window.location.href = '?month=' + chosenMonth + '&date=' + value + '#enquiry';
+      clearSelectedDate('Checking availability');
+      loadAvailabilityCalendar(chosenMonth, value);
       return;
     }
     selectEventDate(value);
+  };
+  eventDateVisible.addEventListener('input', () => {
+    if (eventDate.value && eventDateVisible.value !== eventDate.value) clearSelectedDate();
+  });
+  eventDateVisible.addEventListener('change', () => checkTypedEventDate());
+  eventDateVisible.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    if (!event.repeat) checkTypedEventDate(true);
   });
 	  if (eventDate.value && eventDate.value.slice(0, 7) === displayedMonth) selectEventDate(eventDate.value, false);
 	  updateSubmitState();
@@ -490,7 +736,7 @@ header{position:fixed;top:0;left:0;right:0;z-index:100;padding:18px 0;transition
     setWarning(guestWarning, '');
     setWarning(packageWarning, '');
     if (!guests) {
-      packageSelect.value = '';
+      if (!calendarQuery) packageSelect.value = '';
       paintPackage();
       return;
     }
@@ -499,6 +745,11 @@ header{position:fixed;top:0;left:0;right:0;z-index:100;padding:18px 0;transition
 	      setWarning(guestWarning, 'Maximum capacity is ' + maxCapacity + ' guests. Please enter ' + maxCapacity + ' or less.');
       setWarning(packageWarning, 'You are out of the venue package limit.');
       paintPackage();
+      return;
+    }
+    const selected = packageSelect.selectedOptions[0];
+    if (calendarQuery && selected?.value && guests >= Number(selected.dataset.min) && guests <= Number(selected.dataset.max)) {
+      validateManualPackage();
       return;
     }
     let matched = null;
@@ -544,7 +795,6 @@ header{position:fixed;top:0;left:0;right:0;z-index:100;padding:18px 0;transition
 	  packageSelect.addEventListener('change', validateManualPackage);
 	  choosePackageByGuests();
 
-		  const pinCode = document.getElementById('pinCode');
 		  const phoneInput = document.getElementById('phoneInput');
 		  const whatsappInput = document.getElementById('whatsappInput');
 		  const emailInput = document.getElementById('emailInput');
@@ -552,13 +802,6 @@ header{position:fixed;top:0;left:0;right:0;z-index:100;padding:18px 0;transition
 		  const whatsappWarning = document.getElementById('whatsappWarning');
 		  const emailWarning = document.getElementById('emailWarning');
 		  const sameAsMobile = document.getElementById('sameAsMobile');
-		  const pinHint = document.getElementById('pinHint');
-	  const areaFrom = document.getElementById('areaFrom');
-	  const areaOptions = document.getElementById('areaOptions');
-	  const cityDistrict = document.getElementById('cityDistrict');
-	  const clientState = document.getElementById('clientState');
-	  let lastPinLookup = '';
-	  let pinLookupRequest = 0;
 	  const keepDigitsOnly = (input, maxLength = 10) => {
 	    if (!input) return;
 	    input.value = input.value.replace(/\D+/g, '').slice(0, maxLength);
@@ -587,14 +830,6 @@ header{position:fixed;top:0;left:0;right:0;z-index:100;padding:18px 0;transition
 			  if (phoneInput && whatsappInput && emailInput && contactWarning && whatsappWarning && emailWarning) {
 			    let contactCheckTimer = 0;
 			    let contactCheckRun = 0;
-                const returningPanel=document.getElementById('returningCustomer');
-                const returningReference=document.getElementById('returningReference');
-                const returningError=document.getElementById('returningError');
-                const returningStatus=document.getElementById('returningStatus');
-                const loadCustomerButton=document.getElementById('loadCustomerDetails');
-                let customerLookupRun=0;
-                let verifiedPhone='';
-                let loadedFields=new Map();
 			    const setFieldWarning = (element, input, message = '') => {
 			      element.textContent = message;
 			      element.classList.toggle('show', Boolean(message));
@@ -610,144 +845,98 @@ header{position:fixed;top:0;left:0;right:0;z-index:100;padding:18px 0;transition
 		      const phone = phoneInput.value.trim();
 		      const whatsapp = whatsappInput.value.trim();
 			      const email = emailInput.value.trim();
-			      if (phone.length < 10 && whatsapp.length < 10 && !email.includes('@')) {
-			        setContactWarnings();
-			        return;
-			      }
-		      const params = new URLSearchParams({
-		        phone,
-		        whatsapp_number: whatsapp,
-		        email
-		      });
-		      try {
-		        const response = await fetch('<?php echo app_url('api/contact-check.php', ''); ?>?' + params.toString(), {
-		          headers: { 'X-Requested-With': 'fetch' }
-		        });
-			        const data = await response.json();
-			        if (run !== contactCheckRun) return;
-			        setContactWarnings(data.fields || {});
-                        if(data.fields?.phone && /^\d{10}$/.test(phone))returningPanel.open=true;
-                        if(data.returning_verified && verifiedPhone!==phone)loadCustomerDetails();
-			      } catch (error) {
-			        if (run === contactCheckRun) setContactWarnings();
-			      }
+              const completePhone = /^[0-9]{10}$/.test(phone);
+              const completeEmail = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email);
+              const completeWhatsApp = /^[0-9]{10}$/.test(whatsapp);
+              if ((!existingAccount && !eventDate.value) || (!completePhone && !completeEmail && !completeWhatsApp)) {
+                setContactWarnings();
+                return;
+              }
+              const params = new URLSearchParams({
+                phone: completePhone ? phone : '',
+                whatsapp_number: completeWhatsApp ? whatsapp : '',
+                email: completeEmail ? email : '',
+                event_date: eventDate.value
+              });
+              const endpoint = <?= json_encode(app_url('api/contact-check.php'), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+              try {
+                let response;
+                if (existingAccount) {
+                  params.set('check', 'client-account');
+                  params.set('customer_token', document.querySelector('#enquiry [name="customer_token"]').value);
+                  response = await fetch(endpoint, { method: 'POST', body: params });
+                } else {
+                  response = await fetch(endpoint + '?' + params.toString());
+                }
+                if (!response.ok) return;
+                const data = await response.json();
+                if (run !== contactCheckRun) return;
+                setContactWarnings(data.fields || {});
+                if (existingAccount) setAccountMatches(data.account_matches || {});
+              } catch {
+                // The server checks the contact again when the form is submitted.
+              }
 		    };
+            const setAccountMatch = (input, matched) => {
+                input.toggleAttribute('data-account-match', matched);
+                if (matched) {
+                    input.setAttribute('aria-invalid', 'true');
+                    input.setAttribute('aria-describedby', 'existingAccountTitle');
+                } else {
+                    input.removeAttribute('aria-invalid');
+                    input.removeAttribute('aria-describedby');
+                }
+            };
+            const openAccountNotice = () => {
+                if (existingAccount.open) return;
+                existingAccount.returnValue = '';
+                existingAccount.showModal();
+            };
+            const updateAccountNotice = (open = false) => {
+                const matched = hasAccountMatch();
+                existingAccountReopen.hidden = !matched;
+                if (!matched && existingAccount.open) existingAccount.close();
+                if (matched && open) openAccountNotice();
+                updateSubmitState();
+            };
+            const setAccountMatches = (matches) => {
+                const newMatch = (matches.phone && !phoneInput.hasAttribute('data-account-match'))
+                    || (matches.email && !emailInput.hasAttribute('data-account-match'));
+                setAccountMatch(phoneInput, Boolean(matches.phone));
+                setAccountMatch(emailInput, Boolean(matches.email));
+                updateAccountNotice(newMatch);
+            };
 		    const scheduleContactCheck = () => {
+              contactCheckRun++;
 		      clearTimeout(contactCheckTimer);
 		      contactCheckTimer = setTimeout(checkDuplicateContact, 260);
 		    };
+            if (existingAccount) {
+                existingAccountReopen.addEventListener('click', openAccountNotice);
+                existingAccount.addEventListener('close', () => {
+                    if (existingAccount.returnValue === 'edit') {
+                        document.querySelector('#enquiry [data-account-match]')?.focus();
+                    }
+                });
+                for (const input of [phoneInput, emailInput]) {
+                    input.addEventListener('input', () => {
+                        setAccountMatch(input, false);
+                        updateAccountNotice();
+                    });
+                }
+                updateAccountNotice(true);
+            }
 		    phoneInput.addEventListener('input', scheduleContactCheck);
 		    whatsappInput.addEventListener('input', scheduleContactCheck);
 		    emailInput.addEventListener('input', scheduleContactCheck);
 		    emailInput.addEventListener('change', scheduleContactCheck);
-                const showLookupError=message=>{
-                    returningError.textContent=message;
-                    returningError.hidden=!message;
-                    returningReference.setAttribute('aria-invalid',message?'true':'false');
-                };
-                const loadCustomerDetails=async()=>{
-                    const phone=phoneInput.value.trim();
-                    const reference=returningReference.value.trim();
-                    const run=++customerLookupRun;
-                    returningStatus.textContent='';showLookupError('');
-                    if(!/^\d{10}$/.test(phone)){
-                        showLookupError('Please enter your 10-digit mobile number before loading your details.');phoneInput.focus();return;
-                    }
-                    loadCustomerButton.disabled=true;loadCustomerButton.textContent='Checking details...';
-                    try{
-                        const response=await fetch('<?php echo app_url('api/customer-lookup.php', ''); ?>',{
-                            method:'POST',credentials:'same-origin',cache:'no-store',
-                            headers:{'Content-Type':'application/x-www-form-urlencoded','Accept':'application/json'},
-                            body:new URLSearchParams({phone,reference,csrf_token:enquiryForm.elements.customer_token.value})
-                        });
-                        const data=await response.json();
-                        if(run!==customerLookupRun || phoneInput.value.trim()!==phone)return;
-                        if(!response.ok || !data.ok)throw new Error(data.error || 'Your details could not be loaded. Please try again.');
-                        if(data.verification_required){showLookupError('Please enter your previous booking reference to verify and load your details.');returningReference.focus();return;}
-                        const customer=data.customer;
-                        const mapping={name:'client_name',whatsapp_number:'whatsapp_number',email:'email',pin_code:'pin_code',area_from:'area_from',city_district:'city_district',client_state:'client_state'};
-                        verifiedPhone=phone;loadedFields=new Map();
-                        setContactWarnings({});
-                        // Keep the saved address instead of replacing it with a PIN lookup response.
-                        pinLookupRequest++;lastPinLookup=String(customer.pin_code || '');
-                        for(const [name,key] of Object.entries(mapping)){
-                            const field=enquiryForm.elements.namedItem(name);
-                            field.value=String(customer[key] || '');loadedFields.set(name,field.value);
-                        }
-                        sameAsMobile.checked=whatsappInput.value===phone;
-                        for(const name of Object.keys(mapping))enquiryForm.elements.namedItem(name).dispatchEvent(new Event('input',{bubbles:true}));
-                        returningReference.value='';returningPanel.open=true;
-                        returningStatus.textContent='Your contact details are loaded. Please enter the details for your new event.';
-                        pinHint.textContent='Address loaded from your previous booking. You can update it if needed.';
-                        scheduleContactCheck();
-                    }catch(error){if(run===customerLookupRun)showLookupError(error.message || 'Your details could not be loaded. Please try again.');}
-                    finally{if(run===customerLookupRun){loadCustomerButton.disabled=false;loadCustomerButton.textContent='Load my details';}}
-                };
-                loadCustomerButton.addEventListener('click',loadCustomerDetails);
-                returningReference.addEventListener('input',()=>showLookupError(''));
-                returningReference.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();loadCustomerDetails();}});
-                phoneInput.addEventListener('input',()=>{
-                    customerLookupRun++;contactCheckRun++;
-                    loadCustomerButton.disabled=false;loadCustomerButton.textContent='Load my details';
-                    showLookupError('');returningStatus.textContent='';
-                    if(verifiedPhone && verifiedPhone!==phoneInput.value.trim()){
-                        verifiedPhone='';
-                        for(const [name,value] of loadedFields){
-                            const field=enquiryForm.elements.namedItem(name);
-                            if(field.value===value){field.value='';field.dispatchEvent(new Event('input',{bubbles:true}));}
-                        }
-                        loadedFields.clear();
-                    }
-                });
+            document.addEventListener('click', (event) => {
+                if (event.target.closest('.day.available')) scheduleContactCheck();
+            });
+            sameAsMobile?.addEventListener('change', scheduleContactCheck);
+            eventDateVisible.addEventListener('change', scheduleContactCheck);
 		    scheduleContactCheck();
 		  }
-		  const renderAreaOptions = (areas) => {
-	    areaOptions.innerHTML = '';
-	    areas.forEach((area) => {
-	      const option = document.createElement('option');
-	      option.value = area;
-	      areaOptions.appendChild(option);
-	    });
-	  };
-	  const lookupPin = async () => {
-	    keepDigitsOnly(pinCode, 6);
-	    const pin = pinCode.value;
-	    if (pin.length !== 6) {
-	      lastPinLookup = '';
-	      renderAreaOptions([]);
-	      pinHint.textContent = 'Area, city and state auto-fill after 6 digits.';
-	      return;
-	    }
-	    if (pin === lastPinLookup) return;
-	    lastPinLookup = pin;
-	    const requestId = ++pinLookupRequest;
-	    pinHint.textContent = 'Fetching area details...';
-	    try {
-		      const response = await fetch('<?php echo app_url('api/pincode.php', ''); ?>?pin=' + encodeURIComponent(pin), {
-		        headers: { Accept: 'application/json' },
-		        cache: 'no-store'
-		      });
-		      const data = await response.json();
-		      if (requestId !== pinLookupRequest) return;
-		      if (!response.ok || !data.ok) throw new Error(data.error || 'No PIN data');
-		      const areas = Array.isArray(data.areas) ? data.areas : [];
-		      renderAreaOptions(areas);
-		      areaFrom.value = data.area || areas[0] || '';
-		      cityDistrict.value = data.district || '';
-		      clientState.value = data.state || '';
-		      pinHint.textContent = areas.length > 1 ? 'Area filled. You can choose another suggestion if needed.' : 'Area details filled from PIN code.';
-	    } catch (error) {
-	      if (requestId !== pinLookupRequest) return;
-	      lastPinLookup = '';
-	      renderAreaOptions([]);
-	      areaFrom.value = '';
-	      cityDistrict.value = '';
-	      clientState.value = '';
-	      pinHint.textContent = error.message || 'Could not fetch PIN details. Please enter city and state manually.';
-	    }
-	  };
-	  pinCode.addEventListener('input', lookupPin);
-  lookupPin();
 </script>
 </body>
 </html>

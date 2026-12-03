@@ -1,20 +1,20 @@
 <?php
 require_once __DIR__ . '/includes/config.php';
+require_once __DIR__ . '/includes/notifications.php';
+
+// Use the configured outbox/SMTP transport for the home-page visit alert.
+notify_home_page_open();
 
 $waLink = '';
 $formError = '';
 $formSubmitted = false;
 $reviewError = '';
 $reviewSubmitted = false;
-$homeReviews = [];
 $googleReviewData = google_reviews_data();
-$googleReviews = array_slice($googleReviewData['reviews'] ?? [], 0, 8);
-$googleReviewLink = GOOGLE_REVIEW_URL !== '' ? GOOGLE_REVIEW_URL : ($googleReviewData['url'] ?? '');
+$homeReviews = $googleReviewData['reviews'];
+$googleReviewLink = ($googleReviewData['reviews_url'] ?? '') ?: (google_review_safe_url(GOOGLE_REVIEW_URL) ?: $googleReviewData['url']);
+$googleWriteReviewLink = google_write_review_url($googleReviewData);
 $heroWhatsappLink = 'https://wa.me/' . WHATSAPP_NUMBER . '?text=' . rawurlencode("Hi Anantha Event Lawns, I'd like to check availability for an event.");
-
-if ($googleReviews) {
-    $homeReviews = $googleReviews;
-}
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['enquire'])) {
     $name   = trim(strip_tags($_POST['name'] ?? ''));
@@ -36,6 +36,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['enquire'])) {
                  . ($note !== '' ? "Note: {$note}\n" : '');
         $waLink = 'https://wa.me/' . WHATSAPP_NUMBER . '?text=' . rawurlencode($message);
         $formSubmitted = true;
+        try {
+            $mailSettings = mail_settings();
+            if (!empty($mailSettings['admin_alerts']) && filter_var($mailSettings['admin_email'] ?? '', FILTER_VALIDATE_EMAIL)) {
+                queue_mail(
+                    'home-enquiry:' . bin2hex(random_bytes(16)),
+                    'home_enquiry_submitted',
+                    $mailSettings['admin_email'],
+                    'admin',
+                    'New home-page enquiry',
+                    'A visitor submitted the enquiry form on the public home page.',
+                    ['Name' => $name, 'Phone' => $phone, 'Event date' => $date ?: 'Not decided yet', 'Event type' => $type ?: 'Not decided yet', 'Expected guests' => $guests ?: 'Not decided yet', 'Note' => $note ?: 'None']
+                );
+                mail_schedule_dispatch();
+            }
+        } catch (Throwable $e) {
+            error_log('Anantha mail: home-page enquiry notification could not be queued.');
+        }
     }
 }
 
@@ -61,7 +78,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['review_submit'])) {
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Anantha Event Lawns | Kommadi, Madhurawada, Visakhapatnam</title>
 <meta name="description" content="Anantha Event Lawns is a private event lawn in Kommadi, Madhurawada, Visakhapatnam for weddings, receptions, ceremonies, birthdays, family celebrations, and corporate gatherings up to 300 guests.">
-<link rel="icon" href="<?php echo h(app_url('assets/logo.jpeg', '')); ?>">
+<?php include __DIR__ . '/includes/brand_icons.php'; ?>
 <link rel="preload" as="image" href="<?php echo h(app_url('assets/hero-nature-event-optimized.jpg', '')); ?>" fetchpriority="high">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -420,13 +437,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['review_submit'])) {
     z-index:2;
     width:min(960px, calc(100% - 48px));
   }
-  .hero-location{
-    font-size:0.78rem;
-	    font-weight:700;
-	    letter-spacing:0.24em;
-    text-transform:uppercase;
-    color:var(--gold);
-  }
   .hero-mark{
     width:118px; height:118px; margin:0 auto 28px;
     border:3px solid rgba(228,218,195,0.62);
@@ -445,16 +455,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['review_submit'])) {
 	    text-wrap:balance;
 		    text-shadow:0 18px 42px rgba(0,0,0,0.38);
 	    opacity:0; animation:riseIn 1s ease forwards 0.4s;
-  }
-  .hero .tagline{
-	    margin-top:24px;
-	    font-family:'Cormorant Garamond', serif;
-	    font-size:clamp(1.85rem, 3.1vw, 2.7rem);
-	    font-weight:600;
-	    line-height:1;
-	    letter-spacing:0;
-    color:var(--gold);
-    opacity:0; animation:riseIn 1s ease forwards 0.7s;
   }
   .hero .lede{
 	    margin:24px 0 0;
@@ -499,20 +499,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['review_submit'])) {
       padding-top:86px;
       padding-bottom:42px;
     }
-    .hero-location{
-      font-size:0.68rem;
-	      letter-spacing:0.16em;
-      line-height:1.8;
-    }
 	    .hero h1{
 	      margin-top:24px;
 		      font-size:clamp(2.25rem, 10vw, 3rem);
 	      letter-spacing:0;
 	    }
-    .hero .tagline{
-	      margin-top:20px;
-		      font-size:clamp(1.65rem, 7.5vw, 2.25rem);
-    }
     .hero .lede{
       margin-top:20px;
 	      font-size:1.02rem;
@@ -1541,37 +1532,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['review_submit'])) {
   max-width:1295px !important;
   margin-inline:auto !important;
 }
-.page-home .hero-location{
-  color:#efd9a9 !important;
-  font-size:.78rem !important;
-  font-weight:900 !important;
-  letter-spacing:.32em !important;
-  text-transform:uppercase !important;
-}
-.page-home .hero h1,
-.page-home .hero h1 em,
-.page-home .hero .tagline{
+.page-home .hero h1{
   font-family:'Instrument Serif',Georgia,serif !important;
   font-weight:400 !important;
   letter-spacing:0 !important;
-}
-.page-home .hero h1{
-  max-width:900px !important;
-  margin:32px 0 0 !important;
+  max-width:960px !important;
+  margin:0 !important;
   color:#fffaf0 !important;
-  font-size:clamp(4.6rem,5.9vw,7.1rem) !important;
-  line-height:.98 !important;
+  font-size:clamp(2.9rem,5.5vw,5.25rem) !important;
+  line-height:1.05 !important;
   text-shadow:0 28px 50px rgba(21,42,34,.35) !important;
 }
-.page-home .hero h1 em{
-  color:#fffaf0 !important;
-  font-style:normal !important;
-}
-.page-home .hero .tagline{
-  margin-top:34px !important;
-  color:#e0d2b3 !important;
-  font-size:clamp(2.35rem,3.2vw,3.25rem) !important;
-  line-height:1.05 !important;
+.page-home .hero h1 span{
+  display:block;
+  font-size:.7em;
 }
 .page-home .hero .lede{
   margin-top:22px !important;
@@ -1612,19 +1586,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['review_submit'])) {
 }
 @media(max-width:860px){
   .page-home .hero-inner{width:calc(100% - 40px) !important}
-  .page-home .hero h1{font-size:clamp(3.4rem,10vw,5.2rem) !important}
-  .page-home .hero .tagline{font-size:clamp(2rem,7vw,2.8rem) !important}
 }
 @media(max-width:760px){
   .page-home .hero{min-height:0 !important;padding:128px 0 56px !important}
-  .page-home .hero h1{font-size:clamp(2.85rem,12vw,4.2rem) !important}
-  .page-home .hero .lede{font-size:1.02rem !important}
   .page-home .hero-actions{flex-direction:column !important}
   .page-home .hero-actions .btn{width:100% !important;min-width:0 !important;letter-spacing:.16em !important}
-}
-@media(max-width:480px){
-  .page-home .hero h1{font-size:clamp(2.45rem,13vw,3.4rem) !important}
-  .page-home .hero .tagline{font-size:1.85rem !important}
 }
 .home-skip-link{position:fixed;top:10px;left:16px;z-index:1000;padding:12px 18px;background:#fff;color:#17332b;transform:translateY(-160%)}
 .home-skip-link:focus{transform:translateY(0)}
@@ -1675,7 +1641,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['review_submit'])) {
   letter-spacing:.34em !important;
 }
 .venue-inclusions .inclusion-layout{
-  grid-template-columns:minmax(340px,.95fr) minmax(520px,1.08fr) !important;
+  grid-template-columns:minmax(0,.95fr) minmax(0,1.08fr) !important;
   gap:clamp(72px,10vw,150px) !important;
   align-items:start !important;
 }
@@ -1705,7 +1671,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['review_submit'])) {
 }
 .venue-inclusions ul{
   margin-top:24px !important;
-  grid-template-columns:repeat(2,minmax(220px,1fr)) !important;
+  grid-template-columns:repeat(2,minmax(0,1fr)) !important;
   gap:22px 52px !important;
   color:#002f27 !important;
   font-size:.98rem !important;
@@ -1988,40 +1954,8 @@ body{
   padding:0 !important;
   background:#10261f url('<?php echo h(app_url('assets/hero-nature-event-optimized.jpg')); ?>') center top/cover no-repeat !important;
 }
-.page-home #siteHeader{
-  top:0 !important;
-  background:transparent !important;
-  backdrop-filter:none !important;
-  box-shadow:none !important;
-  padding-top:16px !important;
-  padding-bottom:14px !important;
-}
-.page-home #siteHeader.scrolled{
-  background:rgba(14,52,40,.88) !important;
-  backdrop-filter:blur(10px) !important;
-  box-shadow:0 10px 30px -20px rgba(0,0,0,.45) !important;
-}
-.page-home #siteHeader .brand-subtitle{
-  margin-top:5px !important;
-}
-.page-home .hero h1{
-  max-width:780px !important;
-  margin-top:24px !important;
-  font-size:clamp(3.85rem,5vw,5.85rem) !important;
-  line-height:.97 !important;
-}
-.page-home .hero .tagline{
-  margin-top:24px !important;
-  font-size:clamp(1.9rem,2.45vw,2.55rem) !important;
-}
-@media(max-width:860px){
-  .page-home .hero h1{font-size:clamp(3rem,9vw,4.55rem) !important}
-  .page-home .hero .tagline{font-size:clamp(1.75rem,6vw,2.35rem) !important}
-}
 @media(max-width:760px){
   .page-home .hero{margin-top:-28px !important;padding-top:140px !important}
-  .page-home .hero h1{font-size:clamp(2.45rem,10.5vw,3.65rem) !important}
-  .page-home .hero .tagline{font-size:1.65rem !important}
 }
 @media(max-width:760px){
   .page-home .hero{
@@ -2032,26 +1966,16 @@ body{
   .page-home .hero-inner{
     width:min(100% - 28px,520px) !important;
   }
-  .page-home .hero-location{
-    font-size:.62rem !important;
-    line-height:1.55 !important;
-    letter-spacing:.22em !important;
-  }
   .page-home .hero h1{
-    max-width:100% !important;
-    margin-top:18px !important;
-    font-size:clamp(2.2rem,11vw,3.25rem) !important;
-    line-height:1.02 !important;
+    font-size:clamp(1.75rem,9vw,2.9rem) !important;
   }
-  .page-home .hero .tagline{
-    margin-top:16px !important;
-    font-size:clamp(1.35rem,7vw,1.85rem) !important;
-    line-height:1.1 !important;
+  .page-home .hero h1 span{
+    font-size:.9em;
   }
   .page-home .hero .lede{
     margin-top:14px !important;
     max-width:100% !important;
-    font-size:.93rem !important;
+    font-size:1rem !important;
     line-height:1.55 !important;
   }
   .page-home .hero-actions{
@@ -2083,19 +2007,6 @@ body{
   }
   .page-home .hero-inner{
     width:min(100% - 24px,390px) !important;
-  }
-  .page-home .hero-location{
-    font-size:.56rem !important;
-    letter-spacing:.18em !important;
-  }
-  .page-home .hero h1{
-    font-size:clamp(2rem,11.5vw,2.85rem) !important;
-  }
-  .page-home .hero .tagline{
-    font-size:1.32rem !important;
-  }
-  .page-home .hero .lede{
-    font-size:.88rem !important;
   }
   .page-home .hero-highlights{
     font-size:.58rem !important;
@@ -2138,10 +2049,8 @@ body{
 <main id="main-content" tabindex="-1">
 <section class="hero" id="top">
 	  <div class="hero-inner">
-	    <p class="hero-location">Kommadi &middot; Madhurawada &middot; Visakhapatnam</p>
-	    <h1>Private Event Lawn<br><em>in Madhurawada,<br>Visakhapatnam</em></h1>
-	    <p class="tagline">Celebrate beautifully at Anantha.</p>
-	    <p class="lede">An exclusive outdoor venue in Kommadi for birthdays, engagements, Haldi, Sangeet, receptions, weddings and family celebrations &mdash; up to 300 guests.</p>
+	    <h1>A House of Gathering <span>in Madhurawada, Visakhapatnam.</span></h1>
+	    <p class="lede">Where hearts come together, happiness fills the air, and every gathering becomes a memory to cherish forever. ❤️</p>
 	    <div class="hero-actions">
 		      <a href="<?php echo h(app_url('availability.php', '')); ?>" class="btn btn--gold">Check Your Date</a>
 		      <a href="<?php echo h(app_url((string)($heroWhatsappLink), "")); ?>" class="btn btn--outline" target="_blank" rel="noopener">WhatsApp Us</a>
@@ -2191,7 +2100,7 @@ body{
           <li>Two air-conditioned rooms</li>
           <li>Washrooms and hand-wash points</li>
         </ul>
-        <div class="cost-note">
+        <div class="cost-note" style="display:none">
           <span>Cleaning <strong>&#8377;2,000 / event</strong></span>
           <span>Refundable deposit <strong>&#8377;10,000</strong></span>
         </div>
@@ -2294,16 +2203,71 @@ body{
 </section>
 
 <section class="guest-stories" id="reviews" aria-labelledby="guest-stories-title">
-  <div class="container reveal">
-    <div class="guest-stories-heading"><div><span class="guest-eyebrow">GUEST EXPERIENCES</span><h2 id="guest-stories-title">Memories made.<br><span>Kind words shared.</span></h2></div><div class="guest-stories-intro"><p>Real moments, thoughtful details and the people who make Anantha special.</p><a href="<?php echo h(app_url('review.php')); ?>">Read our guest stories <span aria-hidden="true">&nearr;</span></a></div></div>
+  <div class="container">
+    <div class="guest-stories-heading">
+      <div>
+        <h2 id="guest-stories-title">What our guests say</h2>
+        <?php if ($googleReviewData['rating'] > 0): ?>
+          <p class="guest-rating">
+            <span class="guest-rating-score"><?= h(number_format($googleReviewData['rating'], 1)) ?> <small>out of 5</small></span>
+            <span><?= h(number_format($googleReviewData['total'])) ?> Google Maps <?= $googleReviewData['total'] === 1 ? 'review' : 'reviews' ?></span>
+          </p>
+        <?php else: ?>
+          <p>Read our guests’ experiences on Google Maps.</p>
+        <?php endif; ?>
+      </div>
+      <div class="guest-review-actions">
+        <?php if ($googleWriteReviewLink !== ''): ?>
+          <a class="guest-review-button guest-review-primary" href="<?= h($googleWriteReviewLink) ?>" target="_blank" rel="noopener noreferrer">Write a review <span aria-hidden="true">&nearr;</span></a>
+        <?php endif; ?>
+        <?php if ($googleReviewLink !== ''): ?>
+          <a class="guest-review-button" href="<?= h($googleReviewLink) ?>" target="_blank" rel="noopener noreferrer">Read all reviews <span aria-hidden="true">&nearr;</span></a>
+        <?php endif; ?>
+      </div>
+    </div>
     <?php if ($homeReviews): ?>
-    <div class="guest-stories-viewport" id="guestStories" tabindex="0" role="region" aria-label="Guest testimonials. Use the arrow buttons or scroll to read more.">
-      <?php foreach ($homeReviews as $review): $isGoogleReview=($review['source'] ?? '')==='google'; $rating=max(1,min(5,(int)($review['rating'] ?? 5))); $nameParts=preg_split('/\s+/u',trim($review['client_name'])); $initials=mb_substr($nameParts[0] ?? '',0,1).(count($nameParts)>1?mb_substr(end($nameParts),0,1):''); ?>
-      <article class="guest-story"><div class="guest-story-top"><span class="guest-stars" role="img" aria-label="Rated <?php echo $rating; ?> out of 5"><span aria-hidden="true"><?php echo str_repeat('★',$rating); ?><span class="empty-stars"><?php echo str_repeat('☆',5-$rating); ?></span></span></span><span class="guest-quote-mark" aria-hidden="true">&ldquo;</span></div><blockquote><?php echo h($review['review_text']); ?></blockquote><footer><span class="guest-avatar" aria-hidden="true"><?php echo h(mb_strtoupper($initials)); ?></span><div><strong><?php if(!empty($review['author_url'])): ?><a class="google-author-link" href="<?php echo h($review['author_url']); ?>" target="_blank" rel="noopener"><?php echo h($review['client_name']); ?></a><?php else: ?><?php echo h($review['client_name']); ?><?php endif; ?></strong><span><?php echo h(($review['event_type'] ?? '') ?: 'Guest experience'); ?></span></div><?php if ($isGoogleReview): ?><a class="guest-source google-maps-attribution" translate="no" href="<?php echo h($review['url'] ?: $googleReviewLink); ?>" target="_blank" rel="noopener">Google Maps</a><?php endif; ?></footer></article>
+    <div class="guest-stories-viewport" id="guestStories" tabindex="0" role="region" aria-label="Guest reviews from Google Maps">
+      <?php foreach ($homeReviews as $review): ?>
+        <article class="guest-story">
+          <div class="guest-review-author">
+            <span class="guest-avatar" aria-hidden="true">
+              <?= h(mb_strtoupper(mb_substr($review['client_name'], 0, 1))) ?>
+              <?php if (!empty($review['author_photo'])): ?>
+                <img src="<?= h($review['author_photo']) ?>" alt="" width="42" height="42" loading="lazy" referrerpolicy="no-referrer">
+              <?php endif; ?>
+            </span>
+            <div>
+              <strong>
+                <?php if ($review['author_url'] !== ''): ?>
+                  <a class="google-author-link" href="<?= h($review['author_url']) ?>" target="_blank" rel="noopener noreferrer"><?= h($review['client_name']) ?></a>
+                <?php else: ?><?= h($review['client_name']) ?><?php endif; ?>
+              </strong>
+              <?php if (!empty($review['created_at'])): ?>
+                <time datetime="<?= h(substr($review['created_at'], 0, 10)) ?>"><?= h(date('M Y', strtotime($review['created_at']))) ?></time>
+              <?php endif; ?>
+            </div>
+          </div>
+          <span class="guest-stars" role="img" aria-label="<?= (int) $review['rating'] ?> out of 5 stars">
+            <span aria-hidden="true"><?= str_repeat('&#9733;', $review['rating']) ?><span class="empty-stars"><?= str_repeat('&#9734;', 5 - $review['rating']) ?></span></span>
+          </span>
+          <blockquote><?= h($review['review_text']) ?></blockquote>
+          <a class="guest-source" href="<?= h($review['url'] ?: $googleReviewLink) ?>" target="_blank" rel="noopener noreferrer" aria-label="Read <?= h($review['client_name']) ?>’s review on Google Maps">
+            <span class="google-maps-attribution" translate="no">Google Maps</span> <span aria-hidden="true">&nearr;</span>
+          </a>
+        </article>
       <?php endforeach; ?>
     </div>
-    <div class="guest-stories-bottom"><div class="guest-stories-note"><span>A selection of Google Maps reviews, ordered by relevance.</span><br><?php if ($googleReviewLink !== ''): ?><a href="<?php echo h($googleReviewLink); ?>" target="_blank" rel="noopener">View Google Maps reviews &nearr;</a><?php else: ?><span>A little glimpse into celebrations at Anantha.</span><?php endif; ?></div><?php if(count($homeReviews)>1): ?><div class="guest-stories-controls"><span class="guest-stories-count" aria-live="polite" aria-atomic="true"></span><button type="button" data-story-direction="-1" aria-label="Previous testimonials" aria-controls="guestStories"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M19 12H5m6-6-6 6 6 6"/></svg></button><button type="button" data-story-direction="1" aria-label="Next testimonials" aria-controls="guestStories"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button></div><?php endif; ?></div>
-    <?php else: ?><div class="guest-stories-empty">Read our guests' experiences on Google Maps.<br><a href="<?php echo h($googleReviewLink); ?>" target="_blank" rel="noopener">View Google Maps reviews &nearr;</a></div><?php endif; ?>
+    <div class="guest-stories-bottom">
+      <p>A selection of Google Maps reviews, ordered by relevance.</p>
+      <?php if (count($homeReviews) > 1): ?>
+        <div class="guest-stories-controls" hidden>
+          <span class="guest-stories-count" aria-live="polite" aria-atomic="true"></span>
+          <button type="button" data-story-direction="-1" aria-label="Previous reviews" aria-controls="guestStories">&larr;</button>
+          <button type="button" data-story-direction="1" aria-label="Next reviews" aria-controls="guestStories">&rarr;</button>
+        </div>
+      <?php endif; ?>
+    </div>
+    <?php endif; ?>
   </div>
 </section>
 
@@ -2371,34 +2335,12 @@ body{
 <?php include __DIR__ . '/includes/chatbot.php'; ?>
 
 <script>
-  // header shadow on scroll
-  const header = document.getElementById('siteHeader');
-  window.addEventListener('scroll', () => {
-    header.classList.toggle('scrolled', window.scrollY > 40);
-  });
-
-	  // mobile menu
-	  const menuToggle = document.getElementById('menuToggle');
-	  const menuClose = document.getElementById('menuClose');
 	  const navLinks = document.getElementById('navLinks');
-	  const navBackdrop = document.getElementById('navBackdrop');
-	  const setMenuOpen = (isOpen) => {
-	    navLinks.classList.toggle('open', isOpen);
-	    navBackdrop.classList.toggle('open', isOpen);
-	    menuToggle.classList.toggle('is-open', isOpen);
-	    menuToggle.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
-	    menuToggle.setAttribute('aria-label', isOpen ? 'Close menu' : 'Open menu');
-	    document.body.classList.toggle('menu-open', isOpen);
-	  };
-	  menuToggle.addEventListener('click', () => setMenuOpen(!navLinks.classList.contains('open')));
-	  menuClose.addEventListener('click', () => setMenuOpen(false));
-	  navBackdrop.addEventListener('click', () => setMenuOpen(false));
 	  const sectionNavLinks = [...navLinks.querySelectorAll('a[href^=\"#\"]')];
 	  const setActiveNav = (activeLink) => {
 	    sectionNavLinks.forEach(link => link.classList.toggle('active', link === activeLink));
 	  };
 	  sectionNavLinks.forEach(link => link.addEventListener('click', () => setActiveNav(link)));
-	  navLinks.querySelectorAll('a').forEach(a => a.addEventListener('click', () => setMenuOpen(false)));
 	  const navSections = sectionNavLinks.map(link => ({ link, section: document.querySelector(link.getAttribute('href')) })).filter(item => item.section);
 	  const updateActiveNav = () => {
 	    const current = [...navSections].reverse().find(item => item.section.getBoundingClientRect().top <= 150) || navSections[0];
@@ -2406,9 +2348,6 @@ body{
 	  };
 	  window.addEventListener('scroll', updateActiveNav, { passive: true });
 	  updateActiveNav();
-	  window.addEventListener('keydown', (event) => {
-	    if (event.key === 'Escape') setMenuOpen(false);
-	  });
 
 	  // scroll reveal for section blocks
 	  const revealEls = document.querySelectorAll('.reveal');

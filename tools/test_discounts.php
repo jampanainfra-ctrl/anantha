@@ -32,6 +32,14 @@ try {
     $base=['action'=>'save_payment_tab','booking_id'=>$id,'proposal_amount'=>'10000','discount_type'=>'percent','discount_value'=>'10','payment_note'=>'Agreed discount','paid_on'=>date('Y-m-d'),'payment_mode'=>'cash','verification_status'=>'verified'];
     $result=$route($base+['save_pricing'=>'1']);
     check(($result['type']??'')==='ok','discount-only save succeeds');check(paycount($id)===0,'discount-only adds no payment');
+    $pricingBack = app_url('booking-form.php', 'admin') . '?id=' . $id . '#payments';
+    $result = $route(array_replace($base, ['save_pricing'=>'1','amount'=>'invalid','paid_on'=>'invalid','back'=>$pricingBack]));
+    check(($result['type'] ?? '') === 'ok' && ($result['section'] ?? '') === 'payments' && paycount($id) === 0, 'Save Pricing confirms on Payments without validating or recording a transaction');
+    check(row($id)['client_name'] === 'Discount Test' && row($id)['discount_type'] === 'percent', 'Save Pricing preserves customer details and percentage discount');
+    $result = $route(array_replace($base, ['save_pricing'=>'1','discount_type'=>'fixed','discount_value'=>'11000','back'=>$pricingBack]));
+    check(($result['section'] ?? '') === 'payments' && ($result['message'] ?? '') === 'The discount amount cannot be greater than the venue amount.', 'pricing error identifies the discount and stays in Payments');
+    $result = $route(array_replace($base, ['amount'=>'','back'=>$pricingBack]));
+    check(($result['message'] ?? '') === 'Enter the amount received to record a payment.', 'recording a payment explains that the received amount is required');
     $price=booking_price_summary(row($id));check($price['net_cents']===900000&&$price['discount_cents']===100000,'10 percent discount');
     check((float)row($id)['proposal_amount']===10000.0,'original total preserved');
     $route($base+['save_pricing'=>'1']);check(booking_price_summary(row($id))['net_cents']===900000,'repeat save does not compound discount');
@@ -59,7 +67,10 @@ try {
     $route(array_replace($base,['discount_value'=>'100','save_pricing'=>'1']));check(booking_price_summary(row($id))['net_cents']===0&&row($id)['payment_status']==='paid','100 percent discount supported');
     db()->prepare("INSERT INTO event_bookings(booking_reference,client_name,phone,event_date) VALUES (?,'Verification Test','9111111111',CURDATE())")->execute([generate_unique_booking_reference('Verification Test')]);$second=(int)db()->lastInsertId();
     $route(array_replace($base,['booking_id'=>$second,'proposal_amount'=>'1000','amount'=>'900','verification_status'=>'pending']));
-    check(row($second)['payment_status']==='pending','unchecked payment does not settle discounted total');
+    check(row($second)['payment_status']==='pending' && row($second)['booking_status']==='pending',
+        'unverified payment leaves both the amount and booking unconfirmed');
+    sync_booking_lifecycle_statuses();
+    check(row($second)['booking_status']==='pending','loading the admin dashboard cannot confirm an unverified payment');
     $paymentId=(int)db()->query('SELECT MAX(id) FROM payments')->fetchColumn();
     $route(['action'=>'update_payment','payment_id'=>$paymentId,'verification_status'=>'verified']);check(row($second)['payment_status']==='paid','verification uses discounted total');
     $route(['action'=>'update_payment','payment_id'=>$paymentId,'verification_status'=>'rejected']);check(row($second)['payment_status']==='pending','rejected payment stops counting');
@@ -72,7 +83,28 @@ try {
     check($price['net_cents']===5619000,'grand total includes discounted venue plus cleaning, deposit and electricity');
     check($price['cleaning']===1000&&$price['deposit']===10000&&$price['electricity']===190,'itemized charge amounts correct');
     check($price['discount']===5000&&$price['venue_net']===45000,'discount applies to venue only');
-    check($price['suggested_advance']===33095,'advance is 50 percent of services plus full deposit');
+    check($price['suggested_advance_cents']===2809500,'new pricing requests 50 percent of the booking total');
+    $rateBooking = row($rateId);
+    $rateBooking['event_date'] = '2027-01-10';
+    $zone = new DateTimeZone('Asia/Kolkata');
+    $beforeReminder = new DateTimeImmutable('2026-12-25', $zone);
+    $onDueDate = new DateTimeImmutable('2026-12-26', $zone);
+    $schedule = booking_payment_schedule($rateBooking, $price, $price['net_cents'], 0, $beforeReminder);
+    check($schedule['due_date']->format('Y-m-d') === '2026-12-26' && $schedule['checkout_amount'] === 2809500,
+        'before the due date checkout offers the first instalment');
+    $schedule = booking_payment_schedule($rateBooking, $price, $price['net_cents'] - 900, 900, $beforeReminder);
+    check($schedule['checkout_amount'] === 2808600, 'verified partial payment reduces the first instalment');
+    $schedule = booking_payment_schedule($rateBooking, $price, $price['net_cents'] - 900, 900, $onDueDate);
+    check($schedule['checkout_amount'] === 5618100, 'from the due date checkout offers the full unpaid balance');
+    $legacySnapshot = $snapshot;
+    unset($legacySnapshot['balance_due_days']);
+    $rateBooking['rate_card_snapshot'] = json_encode($legacySnapshot);
+    check(booking_price_summary($rateBooking)['suggested_advance_cents'] === 3309500,
+        'a previously saved advance retains the full deposit until pricing is saved again');
+    foreach (['advance_percent' => '101', 'balance_due_days' => '15.5'] as $key => $value) {
+        $invalidRule = ['action' => 'save_rate_setting', 'setting_key' => $key, 'label' => 'Payment timing', 'setting_value' => $value];
+        check(($route($invalidRule)['type'] ?? '') === 'error', 'invalid payment schedule setting is rejected');
+    }
     check($snapshot['guest_count']===100&&$snapshot['electricity_units']==='10.00','guest count and electricity units saved');
     check(isset($snapshot['catalog']['security_deposit'])&&count($snapshot['items'])===3,'unit rates and line items saved');
     $historyCount=(int)db()->query('SELECT COUNT(*) FROM booking_pricing_history WHERE booking_id='.$rateId)->fetchColumn();
@@ -124,6 +156,91 @@ try {
     $noReadings=$chargePost;unset($noReadings['electricity_meter_start'],$noReadings['electricity_meter_end']);$route($noReadings);check(booking_price_summary(row($rateId))['electricity']===0,'saved meter readings take precedence over legacy posted units');
     $route(array_replace($meterPost,['electricity_meter_start'=>'','electricity_meter_end'=>'']));check(booking_price_summary(row($rateId))['rate_snapshot']['electricity_units']==='0.00','clearing existing readings clears metered usage');
     $legacyMeter=booking_electricity_readings(['electricity_meter_start'=>'','electricity_meter_end'=>'','electricity_units'=>'999'],['electricity_units'=>'12.50']);check($legacyMeter['units']==='12.50','legacy saved units retained until readings are supplied');
+
+    db()->exec("INSERT INTO event_packages(package_name,guest_range,price) VALUES ('Pricing fixture','100 to 250 guests',15000.50)");
+    $packageId = (int) db()->lastInsertId();
+    $insertPackageBooking = db()->prepare("INSERT INTO event_bookings(client_name,phone,event_date,package_id,proposal_amount) VALUES ('Package fixture','9333333333',CURDATE(),?,?)");
+    $insertPackageBooking->execute([$packageId, null]);
+    $legacyPackageBookingId = (int) db()->lastInsertId();
+    $loadPackageBooking = db()->prepare('SELECT b.*,p.price AS package_price FROM event_bookings b JOIN event_packages p ON p.id=b.package_id WHERE b.id=?');
+    $loadPackageBooking->execute([$legacyPackageBookingId]);
+    $packageBooking = $loadPackageBooking->fetch();
+    check(booking_price_summary($packageBooking)['net_cents'] === 1500050, 'legacy booking uses its linked package price');
+    check(booking_has_payable_balance($packageBooking, 0, 1500050), 'configured package price is a payable balance');
+    check(booking_price_summary(array_replace($packageBooking, ['proposal_amount' => '0.00']))['net_cents'] === 0, 'explicit zero quote overrides package');
+    $result = $route(['action'=>'add_payment','booking_id'=>$legacyPackageBookingId,'amount'=>'5000.50','payment_mode'=>'cash','verification_status'=>'verified','paid_on'=>date('Y-m-d')]);
+    check(($result['type'] ?? '') === 'ok' && row($legacyPackageBookingId)['payment_status'] === 'advance_paid', 'verified package instalment leaves a balance');
+    db()->prepare('UPDATE event_packages SET price=? WHERE id=?')->execute(['17500.75', $packageId]);
+    check(booking_price_summary(row($legacyPackageBookingId))['net_cents'] === 1500050, 'verified instalment freezes the package price on the booking');
+    $charge = ['action'=>'add_penalty','booking_id'=>$legacyPackageBookingId,'penalty_title'=>'Extra charge','penalty_reason'=>'Payment status fixture','amount'=>'100.25'];
+    check(($route($charge)['type'] ?? '') === 'ok', 'post-event charge is saved');
+    $payment = ['action'=>'add_payment','booking_id'=>$legacyPackageBookingId,'amount'=>'10000.00','payment_mode'=>'cash','verification_status'=>'verified','paid_on'=>date('Y-m-d')];
+    check(($route($payment)['type'] ?? '') === 'ok' && row($legacyPackageBookingId)['payment_status'] === 'advance_paid', 'a booking with an unpaid post-event charge is not marked paid');
+    $payment['amount'] = '100.25';
+    check(($route($payment)['type'] ?? '') === 'ok' && row($legacyPackageBookingId)['payment_status'] === 'paid', 'verifying the remaining charge settles the booking');
+    $consumedItem = [
+        'action' => 'add_consumed_item',
+        'booking_id' => $legacyPackageBookingId,
+        'item_name' => 'Soft drink',
+        'unit_price' => '37.25',
+        'quantity' => '3',
+        'back' => app_url('booking-form.php', 'admin') . '?id=' . $legacyPackageBookingId . '#payments',
+    ];
+    $result = $route($consumedItem);
+    check(($result['type'] ?? '') === 'ok' && ($result['section'] ?? '') === 'payments', 'adding an item returns to Payments');
+    $storedItem = db()->query('SELECT * FROM event_penalties WHERE consumed_unit_price IS NOT NULL')->fetch();
+    check((int) $storedItem['consumed_quantity'] === 3 && $storedItem['amount'] === '111.75', 'consumed quantity multiplies the price in paise');
+    check(booking_penalty_cents($legacyPackageBookingId) === 21200 && row($legacyPackageBookingId)['payment_status'] === 'advance_paid', 'item charge joins the balance and updates payment status');
+    foreach (['0', '1.5', '-2', '4294967296'] as $invalidQuantity) {
+        $result = $route(array_replace($consumedItem, ['quantity' => $invalidQuantity]));
+        check(($result['type'] ?? '') === 'error', 'invalid consumed quantity is rejected');
+    }
+    $result = $route(array_replace($consumedItem, ['unit_price' => '9999999999.99']));
+    check(($result['type'] ?? '') === 'error' && booking_penalty_cents($legacyPackageBookingId) === 21200, 'overflowing item total leaves the balance unchanged');
+    $updateItem = array_replace($consumedItem, ['action' => 'update_consumed_item', 'item_id' => $storedItem['id'], 'quantity' => '']);
+    check(($route(array_replace($updateItem, ['booking_id' => $second]))['type'] ?? '') === 'error', 'an item cannot be edited under another booking');
+    check(($route($updateItem)['type'] ?? '') === 'ok', 'existing item can be edited with quantity left blank');
+    $storedItem = db()->query('SELECT * FROM event_penalties WHERE consumed_unit_price IS NOT NULL')->fetch();
+    check($storedItem['consumed_quantity'] === null && $storedItem['amount'] === '37.25', 'blank quantity is stored as null and bills the price once');
+    $result = $route(['action' => 'delete_penalty', 'penalty_id' => $storedItem['id']]);
+    check(($result['type'] ?? '') === 'error', 'a consumed item cannot be removed as a penalty');
+    $result = $route(array_replace($updateItem, ['action' => 'delete_consumed_item']));
+    check(($result['type'] ?? '') === 'ok' && booking_penalty_cents($legacyPackageBookingId) === 10025
+        && row($legacyPackageBookingId)['payment_status'] === 'paid', 'removing the item restores the paid balance and preserves the penalty');
+
+    $feeSetting = ['action' => 'save_rate_settings_bulk', 'settings' => [
+        'convenience_fee_percent' => ['label' => 'Full payment convenience fee', 'setting_value' => '2.5', 'suffix' => '%'],
+    ]];
+    check(($route($feeSetting)['type'] ?? '') === 'ok', 'Rate Card saves a fractional convenience fee');
+    $invalidFee = $feeSetting;
+    $invalidFee['settings']['convenience_fee_percent']['setting_value'] = '101';
+    check(($route($invalidFee)['type'] ?? '') === 'error', 'Rate Card rejects a convenience fee above 100%');
+    check(booking_convenience_fee_basis_points() === 250, 'saved convenience rate remains 2.5%');
+    check(booking_convenience_fee_paise(50000, 100000, 250) === 0, 'partial payment has no convenience fee');
+    check(booking_convenience_fee_paise(100020, 100020, 250) === 2501, 'full balance fee rounds half a paise up');
+    check(booking_convenience_fee_paise(100000, 100000, 300) === 3000, 'full balance supports a 3% rate');
+
+    require_once __DIR__ . '/../includes/razorpay.php';
+    ensure_customer_wallet_schema();
+    db()->prepare("INSERT INTO event_bookings(booking_reference,client_name,phone,event_date,proposal_amount) VALUES (?,'Checkout Test','9333333333',CURDATE(),1000)")
+        ->execute([generate_unique_booking_reference('Checkout Test')]);
+    $checkoutBookingId = (int) db()->lastInsertId();
+    $orderId = 'order_test_full_balance';
+    db()->prepare('INSERT INTO client_razorpay_orders (order_id, booking_id, amount_paise, convenience_fee_paise) VALUES (?, ?, 102500, 2500)')
+        ->execute([$orderId, $checkoutBookingId]);
+    db()->beginTransaction();
+    $paymentId = razorpay_record_payment(db(), $checkoutBookingId, $orderId, 'pay_test_full_balance', 102500, true, 2500);
+    check(razorpay_record_payment(db(), $checkoutBookingId, $orderId, 'pay_test_full_balance', 102500, true, 2500) === $paymentId,
+        'retrying confirmation reuses the same payment');
+    db()->commit();
+    $paymentSnapshot = mail_booking_snapshot($checkoutBookingId);
+    $payment = $paymentSnapshot['payments'][$paymentId];
+    check($payment['amount'] === '1000.00' && (int) $payment['convenience_fee_paise'] === 2500
+        && paycount($checkoutBookingId) === 1 && row($checkoutBookingId)['payment_status'] === 'paid',
+        'full checkout settles the booking with the fee recorded separately');
+    [, , $receiptRows] = payment_notification_details($paymentSnapshot['booking'], $payment);
+    check(($receiptRows['Convenience fee'] ?? '') === 'Rs 25.00' && ($receiptRows['Total charged'] ?? '') === 'Rs 1,025.00',
+        'receipt shows the fee and the total charged');
     echo "PASS: $checks discount/payment checks (isolated database).\n";
 }finally{
     if(db()->inTransaction())db()->rollBack();

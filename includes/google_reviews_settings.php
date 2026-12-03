@@ -8,7 +8,7 @@ function google_reviews_settings(): array
 {
     $path=google_reviews_settings_path();
     $saved=is_file($path) ? require $path : [];
-    return array_replace(['api_key'=>'','place_id'=>'','review_url'=>'https://maps.app.goo.gl/dug6jos7PEtAs1Qq6'],is_array($saved)?$saved:[]);
+    return array_replace(['api_key'=>'','place_id'=>'ChIJQU4AKnhbOToRCorpeSwy1TY','review_url'=>'https://maps.app.goo.gl/dug6jos7PEtAs1Qq6'],is_array($saved)?$saved:[]);
 }
 function google_review_safe_url(string $url): string
 {

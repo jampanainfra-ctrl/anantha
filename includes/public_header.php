@@ -1,6 +1,7 @@
 <?php
 $publicHeaderActive = $publicHeaderActive ?? '';
 $publicHeaderHome = $publicHeaderHome ?? false;
+$publicHeaderHomeStyle = $publicHeaderHome || $publicHeaderActive === 'gallery';
 $homeHref = $publicHeaderHome ? '#top' : 'index.php#top';
 $aboutHref = $publicHeaderHome ? '#about' : 'index.php#about';
 $occasionsHref = $publicHeaderHome ? '#ideas' : 'index.php#ideas';
@@ -20,7 +21,9 @@ $navClass = static function (string $key) use ($publicHeaderActive): string {
 #siteHeader{position:fixed;top:0;left:0;right:0;z-index:100;padding:18px 0;transition:background .4s ease,padding .4s ease,box-shadow .4s ease}
 #siteHeader.scrolled{background:rgba(23,51,43,.92);backdrop-filter:blur(10px);padding:12px 0;box-shadow:0 10px 30px -20px rgba(0,0,0,.4)}
 #siteHeader .nav.container{display:flex;align-items:center;justify-content:space-between;gap:32px;width:100%;max-width:none;padding-left:clamp(20px,3.2vw,60px);padding-right:clamp(20px,2.8vw,52px)}
-#siteHeader .brand{display:flex;flex-direction:column;align-items:flex-start;flex:0 0 auto;text-decoration:none;text-transform:uppercase;line-height:1}
+#siteHeader .brand{display:flex;align-items:center;gap:8px;flex:0 0 auto;text-decoration:none;text-transform:uppercase;line-height:1}
+#siteHeader .brand-copy{display:flex;flex-direction:column;align-items:flex-start}
+#siteHeader .brand .brand-emblem{display:block;width:clamp(28px,4vw,46px);height:auto;aspect-ratio:1;object-fit:contain;border:0;border-radius:0;box-shadow:none}
 #siteHeader .brand-name{color:#d9b878;font-family:Georgia,'Times New Roman',serif;font-size:1.22rem;letter-spacing:.22em;white-space:nowrap}
 #siteHeader .brand-subtitle{margin-top:2px;color:rgba(228,218,195,.68);font-size:.68rem;font-weight:700;letter-spacing:.32em;white-space:nowrap}
 #siteHeader .nav-links{display:flex;align-items:center;gap:24px;list-style:none;margin:0;padding:0}
@@ -224,6 +227,8 @@ html,body{max-width:100%;overflow-x:hidden}img,video,iframe{max-width:100%}input
   }
 }
 @media(max-width:380px){
+  #siteHeader .brand{gap:6px}
+  #siteHeader .brand .brand-emblem{width:26px}
   #siteHeader .brand-name{
     font-size:.92rem !important;
     letter-spacing:.16em !important;
@@ -233,7 +238,7 @@ html,body{max-width:100%;overflow-x:hidden}img,video,iframe{max-width:100%}input
     letter-spacing:.28em !important;
   }
   #siteHeader .mobile-nav-cta{
-    max-width:108px !important;
+    max-width:94px !important;
     padding:7px 8px !important;
     font-size:.62rem !important;
   }
@@ -241,12 +246,47 @@ html,body{max-width:100%;overflow-x:hidden}img,video,iframe{max-width:100%}input
 @media(max-width:860px){#siteHeader .nav-links{visibility:hidden;transition:transform .4s ease,visibility 0s linear .4s;box-shadow:none}#siteHeader .nav-links.open{visibility:visible;transition-delay:0s;box-shadow:-24px 0 50px -28px rgba(0,0,0,.65)}}
 #siteHeader.home-header .nav-links a.nav-cta,
 #siteHeader.home-header a.mobile-nav-cta{border-radius:999px !important}
+#siteHeader.home-header{
+  top:0 !important;
+  font:400 1rem/1.6 'Inter',sans-serif;
+  background:transparent !important;
+  backdrop-filter:none !important;
+  box-shadow:none !important;
+  padding-top:16px !important;
+  padding-bottom:14px !important;
+}
+#siteHeader.home-header.scrolled{
+  background:rgba(14,52,40,.88) !important;
+  backdrop-filter:blur(10px) !important;
+  box-shadow:0 10px 30px -20px rgba(0,0,0,.45) !important;
+}
+#siteHeader.home-header .brand-subtitle{margin-top:5px !important}
+@media(min-width:861px) and (max-width:1020px){
+  #siteHeader .nav.container{gap:16px !important}
+  #siteHeader .nav-links{gap:16px !important}
+}
+@media (max-width: 860px) {
+  #siteHeader .menu-toggle {
+    width: 44px !important;
+    height: 44px !important;
+    flex-basis: 44px !important;
+  }
+  #siteHeader .nav-links {
+    box-sizing: border-box;
+    max-height: 100dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+@media (max-width: 760px) {
+  #siteHeader .mobile-nav-cta { min-height: 44px !important; }
+}
 </style>
-<header id="siteHeader"<?php echo $publicHeaderHome ? ' class="home-header"' : ''; ?>>
+<header id="siteHeader"<?php echo $publicHeaderHomeStyle ? ' class="home-header"' : ''; ?>>
   <div class="container nav">
     <a href="<?php echo h(app_url((string)($homeHref), "")); ?>" class="brand" aria-label="Anantha Event Lawns home">
-      <span class="brand-name">Anantha</span>
-      <span class="brand-subtitle">Event Lawns</span>
+      <img class="brand-emblem" src="<?php echo h(app_url('assets/anantha-lotus.png')); ?>" width="46" height="46" alt="">
+      <span class="brand-copy"><span class="brand-name">Anantha</span><span class="brand-subtitle">Event Lawns</span></span>
     </a>
     <ul class="nav-links" id="navLinks">
       <li class="menu-close-row"><button class="menu-close" id="menuClose" type="button" aria-label="Close menu">&times;</button></li>
@@ -255,6 +295,7 @@ html,body{max-width:100%;overflow-x:hidden}img,video,iframe{max-width:100%}input
       <li><a<?php echo $navClass('occasions'); ?> href="<?php echo h(app_url((string)($occasionsHref), "")); ?>">Ideas</a></li>
       <li><a<?php echo $navClass('rules'); ?> href="<?php echo h(app_url('rules.php', '')); ?>">Venue Rules</a></li>
       <li><a<?php echo $navClass('contact'); ?> href="<?php echo h(app_url((string)($contactHref), "")); ?>">Contact</a></li>
+      <li><a href="<?php echo h(app_url('client-login.php')); ?>">Client Login</a></li>
       <li><a class="nav-cta<?php echo $publicHeaderActive === 'availability' ? ' active' : ''; ?>"<?php echo $publicHeaderActive === 'availability' ? ' aria-current="page"' : ''; ?> href="<?php echo h(app_url((string)($availabilityHref), "")); ?>">Check Availability</a></li>
     </ul>
     <a class="mobile-nav-cta<?php echo $publicHeaderActive === 'availability' ? ' active' : ''; ?>" href="<?php echo h(app_url((string)($availabilityHref), "")); ?>"<?php echo $publicHeaderActive === 'availability' ? ' aria-current="page"' : ''; ?> aria-label="Check availability">Check Availability</a>
@@ -262,4 +303,7 @@ html,body{max-width:100%;overflow-x:hidden}img,video,iframe{max-width:100%}input
   </div>
 </header>
 <div class="nav-backdrop" id="navBackdrop" aria-hidden="true"></div>
+<?php if ($publicHeaderHomeStyle): ?>
+<script src="<?php echo h(app_url('assets/public-home-header.js', '')); ?>" defer></script>
+<?php endif; ?>
 

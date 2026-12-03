@@ -1,32 +1,133 @@
 <?php
 require_once __DIR__ . '/admin_auth.php';
+require_once __DIR__ . '/document_preview.php';
 
 function admin_csrf_forms(string $html): string
 {
-    return preg_replace_callback('~(<form\b[^>]*\bmethod\s*=\s*(["\x27]?)post\2[^>]*>)(.*?</form>)~is',static function(array $match):string{
-        if(preg_match('~\bname\s*=\s*["\x27]csrf_token["\x27]~i',$match[3]))return $match[0];
-        return $match[1].'<input type="hidden" name="csrf_token" value="'.h(referral_csrf_token()).'">'.$match[3];
+    $employee = employee_user();
+    return preg_replace_callback('~(<form\b[^>]*\bmethod\s*=\s*(["\x27]?)post\2[^>]*>)(.*?</form>)~is',static function(array $match) use ($employee):string{
+        $opening = $match[1];
+        $body = $match[3];
+        if ($employee && !str_contains($opening, 'data-staff-readonly')) {
+            preg_match_all('~<input\b[^>]*\btype\s*=\s*["\x27]hidden["\x27][^>]*\bname\s*=\s*["\x27]([\w-]+)["\x27][^>]*\bvalue\s*=\s*["\x27]([^"\x27]*)["\x27]~i', $body, $fields);
+            $input = array_combine($fields[1], $fields[2]);
+            $action = $input['action'] ?? '';
+            if ($action === 'save_payment_tab') $input['save_pricing'] = '1';
+            if ($action !== 'save_packages_bulk' && employee_action_screen($action) !== null && !employee_can_submit($employee, $action, $input)) {
+                $opening = substr($opening, 0, -1) . ' data-staff-readonly>';
+            }
+        }
+        if (!preg_match('~\bname\s*=\s*["\x27]csrf_token["\x27]~i', $body)) {
+            $body = '<input type="hidden" name="csrf_token" value="' . h(referral_csrf_token()) . '">' . $body;
+        }
+        return $opening . $body;
     },$html);
 }
-function admin_page_start(string $title, string $active): array
+
+function staff_control_available(string $screen, string $operation): bool
 {
-    $admin = require_admin();
+    $employee = employee_user();
+    return !$employee || employee_can_access($employee, $screen, $operation);
+}
+function admin_nav_icon(string $key): string
+{
+    $paths = ['dashboard'=>'M4 13h6V4H4v9Zm10 7h6v-9h-6v9ZM4 20h6v-4H4v4Zm10-7h6V4h-6v9Z','leads'=>'M4 20a4 4 0 0 1 8 0M8 12a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm8-1a3 3 0 1 0 0-6m0 6a4 4 0 0 1 4 4','bookings'=>'M6 3v4m12-4v4M4 9h16M5 5h14a1 1 0 0 1 1 1v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a1 1 0 0 1 1-1Z','packages'=>'m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm0 0v9m8-4.5-8 4.5m0 0L4 7.5','referrals'=>'M7 20v-2a4 4 0 0 1 8 0v2M11 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm5-7 2 2m0 0 2-2m-2 2v4','email'=>'M3 6h18v12H3V6Zm0 1 9 6 9-6','rate-card'=>'M4 5h16M4 12h16M4 19h16M8 3v4m8 3v4m-5 6v4','terms'=>'M6 3h9l3 3v15H6V3Zm3 7h6m-6 4h6m-6 4h4','reviews'=>'M4 5h16v11H8l-4 4V5Zm4 5h8m-8 3h5','gallery'=>'M4 5h16v14H4V5Zm2 11 3-3 3 2 3-4 3 5M8 9h.01','blog-images'=>'M5 4h14a1 1 0 0 1 1 1v14H4V5a1 1 0 0 1 1-1Zm3 4h8M8 12h8M8 16h5','calendar'=>'M5 4h14a1 1 0 0 1 1 1v14H4V5a1 1 0 0 1 1-1Zm3-2v4m8-4v4M4 9h16','logout'=>'M10 17l5-5-5-5m5 5H3m9-9h7a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-7'];
+    $paths['vendors'] = 'M3 7h18v13H3zm5 0V4h8v3m5 4a27 27 0 0 1-18 0m9 2v2';
+    $paths['employees'] = $paths['leads'];
+    $paths['employee-profile'] = 'M4 20a8 8 0 0 1 16 0M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z';
+    return '<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' . ($paths[$key] ?? $paths['dashboard']) . '"></path></svg>';
+}
+function admin_export_url(string $screen, array $query): string
+{
+    unset($query['codes_page'], $query['ajax']);
+    if ($screen !== 'blog-images') {
+        unset($query['page']);
+    }
+    $query['screen'] = $screen;
+    return app_url('export.php', 'admin') . '?' . http_build_query($query);
+}
+
+function admin_screen_header(string $title, string $description, ?string $downloadUrl, string $downloadLabel = 'Download Excel', ?callable $actions = null): void
+{
+    ?>
+<header class="admin-screen-header">
+  <div class="admin-screen-title">
+    <h1><?php echo h($title); ?></h1>
+    <p><?php echo h($description); ?></p>
+  </div>
+  <?php if ($downloadUrl !== null || $actions !== null): ?>
+  <div class="admin-screen-actions">
+    <?php if ($actions !== null) $actions(); ?>
+    <?php if ($downloadUrl !== null): ?>
+    <a class="admin-screen-button" data-admin-download href="<?php echo h($downloadUrl); ?>"><i class="fa-solid fa-file-excel" aria-hidden="true"></i> <?php echo h($downloadLabel); ?></a>
+    <?php endif; ?>
+  </div>
+  <?php endif; ?>
+</header>
+    <?php
+}
+
+function admin_search_form(
+    string $route,
+    string $label,
+    string $value,
+    array $filters = [],
+    string $name = 'q',
+    ?string $inputMode = null,
+    ?string $id = null,
+    ?string $results = null,
+    ?string $bulk = null
+): void {
+    $action = app_url($route, 'admin');
+    [$path, $fragment] = array_pad(explode('#', $action, 2), 2, '');
+    $clearUrl = $path . ($filters ? '?' . http_build_query($filters) : '') . ($fragment !== '' ? '#' . $fragment : '');
+    ?>
+<form class="admin-search" role="search" aria-label="<?php echo h($label); ?>" method="get" action="<?php echo h($action); ?>"<?php if ($id !== null): ?> id="<?php echo h($id); ?>"<?php endif; ?><?php if ($results !== null): ?> data-search-results="<?php echo h($results); ?>"<?php endif; ?><?php if ($bulk !== null): ?> data-search-bulk="<?php echo h($bulk); ?>"<?php endif; ?>>
+  <?php foreach ($filters as $key => $filter): ?>
+  <input type="hidden" name="<?php echo h($key); ?>" value="<?php echo h((string) $filter); ?>">
+  <?php endforeach; ?>
+  <input class="admin-search-input" type="search" name="<?php echo h($name); ?>" value="<?php echo h($value); ?>" placeholder="<?php echo h($label); ?>" aria-label="<?php echo h($label); ?>"<?php if ($inputMode !== null): ?> inputmode="<?php echo h($inputMode); ?>"<?php endif; ?>>
+  <button class="admin-search-icon admin-search-submit" type="submit" aria-label="<?php echo h($label); ?>" title="<?php echo h($label); ?>"></button>
+  <a class="admin-search-icon admin-search-clear" href="<?php echo h($clearUrl); ?>" aria-label="Clear search" title="Clear search"></a>
+</form>
+    <?php
+}
+
+function admin_page_start(string $title, string $active, ?string $description = null, ?callable $headerActions = null): array
+{
+    $admin = require_staff($active);
+    $isEmployee = isset($admin['permissions']);
+    $documentPreviews = in_array($active, ['bookings', 'employees', 'employee-profile', 'vendors'], true);
+    if ((!$isEmployee || ($active === 'bookings' && employee_can_access($admin, 'bookings', 'edit'))) && db_ready()) sync_booking_lifecycle_statuses();
     ob_start('admin_csrf_forms');
     ?>
 <!DOCTYPE html>
 <html lang="en">
 <head>
+<?php include __DIR__ . '/brand_icons.php'; ?>
+<?php if (in_array($active, ['email', 'employees', 'employee-profile', 'reviews'], true)): ?>
+    <?php require __DIR__ . '/password_visibility_assets.php'; ?>
+<?php endif; ?>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title><?php echo h($title); ?> | Anantha Admin</title>
 <link rel="stylesheet" href="<?php echo h(app_url('../assets/forms.css', 'admin')); ?>">
 <link rel="stylesheet" href="<?php echo h(app_url('../assets/admin-payments.css', 'admin')); ?>">
+<?php if ($documentPreviews): ?>
+<link rel="stylesheet" href="<?= h(app_url('assets/document-preview.css')) ?>">
+<script src="<?= h(app_url('assets/document-preview.js')) ?>" defer></script>
+<?php endif; ?>
 <script src="<?php echo h(app_url('../assets/forms.js', 'admin')); ?>" defer></script>
+<?php if ($isEmployee): ?>
+<style>.staff-restricted[hidden] { display: none !important; }</style>
+<script src="<?= h(app_url('../assets/admin-staff-controls.js', 'admin')) ?>" defer></script>
+<?php endif; ?>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
 <style>
-:root{--deep:#142f28;--leaf:#2e6b58;--gold:#d9a050;--paper:#f7f1e5;--ink:#1b2a24;--muted:#66736d;--line:rgba(20,47,40,.13);--red:#bd453d;--shadow:0 24px 60px -36px rgba(20,47,40,.58)}*{box-sizing:border-box}body{margin:0;font-family:'Inter',sans-serif;background:var(--paper);color:var(--ink)}a{text-decoration:none;color:inherit}.shell{display:grid;grid-template-columns:250px minmax(0,1fr);min-height:100vh}.side{background:var(--deep);color:#eadfc8;padding:24px;position:sticky;top:0;height:100vh}.brand{display:flex;align-items:center;gap:12px;margin-bottom:30px}.brand img{width:48px;height:48px;border-radius:50%;object-fit:cover}.brand strong{font-family:'Inter',sans-serif;color:#fff}.side a{display:block;padding:12px 14px;border-radius:8px;margin-bottom:8px;color:#eadfc8}.side a:hover,.side a.on{background:rgba(255,255,255,.1);color:#fff}.main{padding:26px;min-width:0}.top{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;margin-bottom:22px}.top h1{font-family:'Inter',sans-serif;font-size:clamp(2rem,4vw,3.1rem);margin:0;color:var(--deep)}.top p{margin:6px 0 0;color:var(--muted)}.grid{display:grid;gap:18px}.stats{grid-template-columns:repeat(4,1fr);margin-bottom:20px}.stat,.card{background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow)}.stat{padding:20px}.stat strong{display:block;font-size:1.6rem;color:var(--deep)}.stat span{color:var(--muted);font-size:.88rem}.card{padding:20px;margin-bottom:20px}.help-steps{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:20px}.help-steps div{background:#fff;border:1px solid var(--line);border-radius:8px;padding:14px 16px}.help-steps strong{display:block;color:var(--deep);margin-bottom:4px}.help-steps span{display:block;color:var(--muted);font-size:.88rem}h2{font-family:'Inter',sans-serif;margin:0 0 15px;color:var(--deep)}.section-head{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:15px}.section-head h2{margin:0}.dashboard-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}.task-list{display:grid;gap:10px}.task{display:flex;justify-content:space-between;gap:12px;align-items:center;padding:14px;border:1px solid var(--line);border-radius:8px;background:#fbfaf5}.task strong{display:block;color:var(--deep)}.task span{display:block;color:var(--muted);font-size:.86rem}.add-panel{padding:0;overflow:hidden}.add-panel summary{list-style:none;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:18px 20px;cursor:pointer;font-weight:800;color:var(--deep)}.add-panel summary::-webkit-details-marker{display:none}.add-panel summary:after{content:'+';width:34px;height:34px;border-radius:50%;display:grid;place-items:center;background:var(--gold);color:#25190b;font-size:1.25rem;line-height:1}.add-panel[open] summary{border-bottom:1px solid var(--line)}.add-panel[open] summary:after{content:'-'} .add-panel form{padding:20px}.form-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}label{display:block;font-size:.78rem;font-weight:700;color:#56645d}input,select,textarea{width:100%;margin-top:6px;border:1px solid var(--line);border-radius:8px;padding:11px;background:#fff;font:inherit;min-width:0}textarea{resize:vertical}.wide{grid-column:span 2}.full{grid-column:1/-1}.btn{border:0;border-radius:999px;background:var(--deep);color:#fff;padding:11px 16px;font-weight:800;cursor:pointer;display:inline-flex;justify-content:center;align-items:center;text-align:center}.btn.gold{background:var(--gold);color:#25190b}.btn.red{background:var(--red)}.filters{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}.filters a{padding:9px 13px;border-radius:999px;background:#fff;border:1px solid var(--line);font-weight:700;font-size:.86rem}.filters .on{background:var(--deep);color:#fff}.table-wrap{overflow:auto;-webkit-overflow-scrolling:touch}table{width:100%;border-collapse:collapse;min-width:980px}th,td{text-align:left;border-bottom:1px solid var(--line);padding:12px;vertical-align:top;font-size:.9rem}th{font-size:.76rem;text-transform:uppercase;color:#697870;background:#fbfaf5}.badge{display:inline-flex;border-radius:999px;padding:5px 9px;font-size:.74rem;font-weight:800;background:#eee;color:#333}.badge.pending,.badge.proposal_sent{background:#fff1d6;color:#825700}.badge.verified,.badge.confirmed,.badge.paid,.badge.advance_paid,.badge.partial_paid{background:#e4f4ec;color:#176244}.badge.rejected,.badge.cancelled{background:#fae2de;color:#9a2f27}.badge.event_happening{background:#e8efff;color:#294d9a}.badge.event_over{background:#e7e3db;color:#615a4f}.mini-form{display:grid;grid-template-columns:1fr 1fr;gap:8px;min-width:330px}.mini-form .full{grid-column:1/-1}.msg{padding:12px 14px;border-radius:8px;margin-bottom:14px}.ok{background:#e4f4ec;color:#176244}.err{background:#fae2de;color:#9a2f27}.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:14px}.tile{border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#fff}.tile img{width:100%;height:130px;object-fit:cover}.tile div{padding:10px}.tile strong{display:block}.tile span{color:var(--muted);font-size:.82rem}@media(max-width:980px){.shell{grid-template-columns:1fr}.side{position:static;height:auto}.stats{grid-template-columns:1fr 1fr}.help-steps{grid-template-columns:1fr}.form-grid,.dashboard-grid{grid-template-columns:1fr 1fr}.side{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.side .brand{grid-column:1/-1;margin-bottom:10px}.side a{margin-bottom:0}}@media(max-width:640px){.main{padding:18px}.stats,.form-grid,.dashboard-grid{grid-template-columns:1fr}.wide{grid-column:auto}.top{flex-direction:column}.side{padding:18px;grid-template-columns:1fr}.card{padding:16px}.add-panel form{padding:16px}.section-head{align-items:flex-start;flex-direction:column}.mini-form{grid-template-columns:1fr;min-width:240px}table{min-width:760px}th,td{padding:10px;font-size:.84rem}.gallery{grid-template-columns:repeat(auto-fill,minmax(145px,1fr))}}
+:root{--deep:#142f28;--leaf:#2e6b58;--gold:#d9a050;--paper:#f7f1e5;--ink:#1b2a24;--muted:#66736d;--line:rgba(20,47,40,.13);--red:#bd453d;--shadow:0 24px 60px -36px rgba(20,47,40,.58)}*{box-sizing:border-box}body{margin:0;font-family:'Inter',sans-serif;background:var(--paper);color:var(--ink)}a{text-decoration:none;color:inherit}.shell{display:grid;grid-template-columns:250px minmax(0,1fr);min-height:100vh}.side{background:var(--deep);color:#eadfc8;padding:24px;position:sticky;top:0;height:100vh}.brand{display:flex;align-items:center;gap:12px;margin-bottom:30px}.brand img{width:48px;height:48px;object-fit:contain}.brand strong{font-family:'Inter',sans-serif;color:#fff}.side a{display:block;padding:12px 14px;border-radius:8px;margin-bottom:8px;color:#eadfc8}.side a:hover,.side a.on{background:rgba(255,255,255,.1);color:#fff}.main{padding:26px;min-width:0}.top{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;margin-bottom:22px}.top h1{font-family:'Inter',sans-serif;font-size:clamp(2rem,4vw,3.1rem);margin:0;color:var(--deep)}.top p{margin:6px 0 0;color:var(--muted)}.grid{display:grid;gap:18px}.stats{grid-template-columns:repeat(4,1fr);margin-bottom:20px}.stat,.card{background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow)}.stat{padding:20px}.stat strong{display:block;font-size:1.6rem;color:var(--deep)}.stat span{color:var(--muted);font-size:.88rem}.card{padding:20px;margin-bottom:20px}.help-steps{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:20px}.help-steps div{background:#fff;border:1px solid var(--line);border-radius:8px;padding:14px 16px}.help-steps strong{display:block;color:var(--deep);margin-bottom:4px}.help-steps span{display:block;color:var(--muted);font-size:.88rem}h2{font-family:'Inter',sans-serif;margin:0 0 15px;color:var(--deep)}.section-head{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:15px}.section-head h2{margin:0}.dashboard-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}.task-list{display:grid;gap:10px}.task{display:flex;justify-content:space-between;gap:12px;align-items:center;padding:14px;border:1px solid var(--line);border-radius:8px;background:#fbfaf5}.task strong{display:block;color:var(--deep)}.task span{display:block;color:var(--muted);font-size:.86rem}.add-panel{padding:0;overflow:hidden}.add-panel summary{list-style:none;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:18px 20px;cursor:pointer;font-weight:800;color:var(--deep)}.add-panel summary::-webkit-details-marker{display:none}.add-panel summary:after{content:'+';width:34px;height:34px;border-radius:50%;display:grid;place-items:center;background:var(--gold);color:#25190b;font-size:1.25rem;line-height:1}.add-panel[open] summary{border-bottom:1px solid var(--line)}.add-panel[open] summary:after{content:'-'} .add-panel form{padding:20px}.form-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}label{display:block;font-size:.78rem;font-weight:700;color:#56645d}input,select,textarea{width:100%;margin-top:6px;border:1px solid var(--line);border-radius:8px;padding:11px;background:#fff;font:inherit;min-width:0}textarea{resize:vertical}.wide{grid-column:span 2}.full{grid-column:1/-1}.btn{border:0;border-radius:999px;background:var(--deep);color:#fff;padding:11px 16px;font-weight:800;cursor:pointer;display:inline-flex;justify-content:center;align-items:center;text-align:center}.btn.gold{background:var(--gold);color:#25190b}.btn.red{background:var(--red)}.filters{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}.filters a{padding:9px 13px;border-radius:999px;background:#fff;border:1px solid var(--line);font-weight:700;font-size:.86rem}.filters .on{background:var(--deep);color:#fff}.table-wrap{overflow:auto;-webkit-overflow-scrolling:touch}table{width:100%;border-collapse:collapse;min-width:980px}th,td{text-align:left;border-bottom:1px solid var(--line);padding:12px;vertical-align:top;font-size:.9rem}th{font-size:.76rem;text-transform:uppercase;color:#697870;background:#fbfaf5}.badge{display:inline-flex;border-radius:999px;padding:5px 9px;font-size:.74rem;font-weight:800;background:#eee;color:#333}.badge.pending,.badge.proposal_sent{background:#fff1d6;color:#825700}.badge.verified,.badge.confirmed,.badge.paid,.badge.advance_paid,.badge.partial_paid{background:#e4f4ec;color:#176244}.badge.rejected,.badge.cancelled{background:#fae2de;color:#9a2f27}.badge.event_happening{background:#e8efff;color:#294d9a}.badge.event_over{background:#e7e3db;color:#615a4f}.mini-form{display:grid;grid-template-columns:1fr 1fr;gap:8px;min-width:330px}.mini-form .full{grid-column:1/-1}.msg{padding:12px 14px;border-radius:8px;margin-bottom:14px}.ok{background:#e4f4ec;color:#176244}.err{background:#fae2de;color:#9a2f27}.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:14px}.tile{border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#fff}.tile img{width:100%;height:130px;object-fit:cover}.tile div{padding:10px}.tile strong{display:block}.tile span{color:var(--muted);font-size:.82rem}@media(max-width:980px){.shell{grid-template-columns:1fr}.side{position:static;height:auto}.stats{grid-template-columns:1fr 1fr}.help-steps{grid-template-columns:1fr}.form-grid,.dashboard-grid{grid-template-columns:1fr 1fr}.side{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.side .brand{grid-column:1/-1;margin-bottom:10px}.side a{margin-bottom:0}}@media(max-width:640px){.main{padding:18px}.stats,.form-grid,.dashboard-grid{grid-template-columns:1fr}.wide{grid-column:auto}.top{flex-direction:column}.side{padding:18px;grid-template-columns:1fr}.card{padding:16px}.add-panel form{padding:16px}.section-head{align-items:flex-start;flex-direction:column}.mini-form{grid-template-columns:1fr;min-width:240px}table{min-width:760px}th,td{padding:10px;font-size:.84rem}.gallery{grid-template-columns:repeat(auto-fill,minmax(145px,1fr))}}
 .top-actions{display:flex;gap:10px;flex-wrap:wrap;justify-content:flex-end}.process-card{background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow);padding:20px;margin-bottom:20px}.process-title{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;margin-bottom:16px}.process-title h2{margin:0}.process-title p,.section-head p{margin:5px 0 0;color:var(--muted);font-size:.9rem}.help-steps{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:0}.help-steps div{display:grid;grid-template-columns:auto 1fr;column-gap:12px;row-gap:3px;background:#fbfaf5;border:1px solid var(--line);border-radius:8px;padding:16px}.help-steps b{grid-row:1/3;width:34px;height:34px;border-radius:50%;display:grid;place-items:center;background:var(--gold);color:#25190b;font-size:1rem}.help-steps strong{display:block;color:var(--deep);font-size:1rem;margin:0}.help-steps span{display:block;color:var(--muted);font-size:.9rem;line-height:1.45}.section-head>div{min-width:0}@media(max-width:980px){.process-title{display:block}.top-actions{justify-content:flex-start}.help-steps{grid-template-columns:1fr}}
 .booking-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:16px}.booking-card{border:1px solid var(--line);border-radius:8px;background:#fff;overflow:hidden}.booking-card-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;padding:16px;border-bottom:1px solid var(--line);background:#fbfaf5}.booking-card-head strong{display:block;color:var(--deep);font-size:1.05rem}.booking-card-head span:not(.badge){display:block;color:var(--muted);font-size:.86rem;margin-top:4px}.booking-card-body{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:16px}.booking-card-body p{margin:0;color:var(--ink);font-size:.9rem}.booking-card-body b{display:block;color:var(--muted);font-size:.72rem;text-transform:uppercase;margin-bottom:3px}.money-grid{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid var(--line);border-bottom:1px solid var(--line);background:#fbfaf5}.money-grid div{padding:12px;border-right:1px solid var(--line)}.money-grid div:last-child{border-right:0}.money-grid span{display:block;color:var(--muted);font-size:.72rem;text-transform:uppercase}.money-grid strong{display:block;color:var(--deep);font-size:.98rem;margin-top:3px}.booking-card-foot{display:flex;justify-content:space-between;gap:12px;align-items:center;padding:14px 16px}.empty-state{grid-column:1/-1;border:1px dashed var(--line);border-radius:8px;background:#fbfaf5;padding:18px;color:var(--muted);text-align:center}.summary-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-bottom:20px}.summary-strip div{background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow);padding:16px}.summary-strip span{display:block;color:var(--muted);font-size:.78rem;text-transform:uppercase}.summary-strip strong{display:block;color:var(--deep);font-size:1.15rem;margin-top:5px}.tab-screen{padding:0;overflow:hidden}.tab-input{position:absolute;opacity:0;pointer-events:none}.tab-buttons{display:flex;gap:8px;padding:14px 16px;background:#fbfaf5;border-bottom:1px solid var(--line)}.tab-buttons label{margin:0;width:auto;border:1px solid var(--line);border-radius:999px;background:#fff;color:var(--deep);padding:10px 16px;cursor:pointer;font-size:.9rem;font-weight:800}.tab-panel{display:none;padding:20px}#tab-info:checked~.tab-buttons label[for="tab-info"],#tab-payments:checked~.tab-buttons label[for="tab-payments"]{background:var(--deep);color:#fff;border-color:var(--deep)}#tab-info:checked~.info-panel,#tab-payments:checked~.payment-panel{display:block}.friendly-form{margin-top:4px}.form-note{margin:0;color:var(--muted)}.payment-history{margin-top:20px}
 .search-bar{display:grid;grid-template-columns:minmax(220px,1fr) auto auto;gap:10px;align-items:end;margin-bottom:14px;padding:12px;border:1px solid var(--line);border-radius:8px;background:#fbfaf5}.search-bar label{font-size:.82rem}.search-bar .btn{height:43px}.quick-status{display:grid;grid-template-columns:1fr 1fr auto;gap:10px;align-items:end;padding:14px 16px;border-top:1px solid var(--line);background:#fff}.quick-status label{font-size:.76rem}.quick-status select{padding:9px}.quick-status .btn{height:39px;white-space:nowrap}.booking-card .btn{min-height:39px}
@@ -108,6 +209,18 @@ html,body{max-width:100%;overflow-x:hidden}img,video,iframe{max-width:100%}butto
   .main,.admin-dashboard .main{padding:12px}
   .card,.process-card,.dashboard-leads,.tab-panel{padding:14px}
   .top h1{font-size:clamp(1.8rem,11vw,2.6rem)}
+  body[class^="admin-"] .main>.top h1{font-family:'Inter',sans-serif;font-size:32px;font-weight:600;letter-spacing:-.045em;color:#183b31}
+  body[class^="admin-"] .main>.top h1:before{display:block;margin-bottom:7px;font-size:11px;line-height:1;letter-spacing:.16em;font-weight:700;color:#7b8c80}
+  body.admin-leads .main>.top h1:before{content:'LEAD MANAGEMENT'}
+  body.admin-bookings .main>.top h1:before{content:'BOOKINGS & PAYMENTS'}
+  body.admin-packages .main>.top h1:before{content:'VENUE PACKAGES'}
+  body.admin-rate-card .main>.top h1:before{content:'PRICING MANAGEMENT'}
+  body.admin-terms .main>.top h1:before{content:'VENUE POLICIES'}
+  body.admin-reviews .main>.top h1:before{content:'CUSTOMER FEEDBACK'}
+  body.admin-gallery .main>.top h1:before{content:'VENUE MEDIA'}
+  body.admin-blog-images .main>.top h1:before{content:'CONTENT MEDIA'}
+  body.admin-email .main>.top h1:before{content:'MESSAGE CENTER'}
+  body.admin-dashboard .dashboard-page-heading h2:before{content:'VENUE OVERVIEW';display:block;margin-bottom:7px;font-size:11px;letter-spacing:.16em;font-weight:700;color:#7b8c80}
   .booking-card-body,.booking-card-head,.booking-card-foot{padding:14px}
   .gallery{grid-template-columns:1fr}
 }
@@ -124,6 +237,9 @@ html,body{max-width:100%;overflow-x:hidden}img,video,iframe{max-width:100%}butto
 .rate-charge-controls{padding:18px;border:1px solid var(--line);border-radius:10px;background:#fbfaf5}.rate-charge-controls h3{margin:0;color:var(--deep)}.rate-charge-controls .form-grid{margin-bottom:16px}.rate-charge-controls .rate-refresh{display:flex;align-items:center;gap:8px;align-self:center;font-size:.85rem}.rate-refresh input[type=checkbox]{width:18px;height:18px;margin:0;flex:0 0 18px}.extra-charge-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-bottom:16px}.extra-charge-item{padding:12px;background:#fff;border:1px solid var(--line);border-radius:8px}.extra-charge-item>label+label{margin-top:10px}.rate-charge-table{min-width:0;table-layout:fixed}.rate-charge-table th:first-child{width:32%}.rate-charge-table th:last-child{width:24%}.rate-charge-table th,.rate-charge-table td{overflow-wrap:anywhere}.rate-charge-table th:last-child,.rate-charge-table td:last-child{text-align:right}.rate-charge-table tbody tr:last-child{font-weight:800;background:#e9f1e8}.rate-charge-controls>.form-note{font-size:.82rem;line-height:1.6}.pricing-history{margin-top:22px;padding:16px;border:1px solid var(--line);border-radius:8px}.pricing-history summary{font-weight:700;cursor:pointer}.rate-charge-controls input[readonly]{background:#f1f1ec}.rate-charge-controls .table-wrap{margin:14px 0}@media(max-width:820px){.rate-charge-controls{padding:12px}.extra-charge-grid{grid-template-columns:1fr}.rate-charge-table th,.rate-charge-table td{padding:8px;font-size:.76rem}.rate-charge-table th:first-child{width:35%}.rate-charge-table th:last-child{width:30%}}
 /* One-row booking overview; smaller screens scroll horizontally without wrapping. */
 .booking-overview{display:flex;flex-wrap:nowrap;align-items:stretch;gap:0;max-width:100%;min-width:0;margin:0 0 22px;background:#fff;border:1px solid #dce4db;border-radius:12px;box-shadow:0 8px 24px -18px rgba(20,47,40,.35);overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin;scrollbar-color:#c6a15a #f4f0e7}
+.booking-heading-details{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px!important;color:#193b2e!important}
+.booking-heading-details span{display:inline-flex;gap:5px;align-items:center;padding:7px 10px;border:1px solid #d9c18a;border-radius:6px;background:#fff9e9;font-size:.84rem;color:#193b2e}
+.booking-heading-details strong{font-size:.72rem;letter-spacing:.04em;text-transform:uppercase;color:#92601e}
 .booking-overview__item{flex:1 0 auto;display:flex;flex-direction:column;justify-content:center;gap:8px;min-width:110px;padding:18px 14px;border-right:1px solid #e8ece5;white-space:nowrap}
 .booking-overview__item>span{font-size:.59rem;line-height:1.3;letter-spacing:.055em;text-transform:uppercase;font-weight:700;color:#748076}
 .booking-overview__item>strong{font-size:.86rem;line-height:1.35;font-weight:800;color:#193b2e;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -139,35 +255,94 @@ html,body{max-width:100%;overflow-x:hidden}img,video,iframe{max-width:100%}butto
 .booking-overview__due>strong{color:#fff;font-size:.98rem}
 .booking-overview:focus-visible{outline:2px solid #d9a050;outline-offset:3px}
 @media(max-width:820px){.booking-overview__item{padding:15px 12px}.booking-overview{margin-bottom:16px}}
-.side .admin-logout{display:block;width:100%;text-align:left;padding:10px 12px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;cursor:pointer}.side .admin-logout:hover{background:rgba(255,255,255,.08)}
+  .side a,.side .admin-logout{display:flex;align-items:center;gap:8px;font-size:.78rem!important;line-height:1.2}.side .nav-icon{width:17px;height:17px;flex:0 0 17px;opacity:.78}.side a.on .nav-icon,.side a:hover .nav-icon,.side .admin-logout:hover .nav-icon{opacity:1}.side .admin-logout{width:100%;text-align:left;padding:8px 10px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;cursor:pointer}.side .admin-logout:hover{background:rgba(255,255,255,.08)}
 </style>
 <?php if ($active === 'dashboard'): ?><link rel="stylesheet" href="<?php echo h(app_url('../assets/admin-dashboard.css', 'admin')); ?>"><?php endif; ?>
 <?php if ($active === 'referrals'): ?><link rel="stylesheet" href="<?php echo h(app_url('../assets/admin-referrals.css', 'admin')); ?>"><?php endif; ?>
 <link rel="stylesheet" href="<?php echo h(app_url('../assets/admin-readability.css', 'admin')); ?>">
-<?php if ($active === 'packages'): ?><link rel="stylesheet" href="<?php echo h(app_url('../assets/admin-packages.css', 'admin')); ?>"><?php endif; ?>
+<?php if (in_array($active, ['packages','rate-card','terms'], true)): ?><link rel="stylesheet" href="<?php echo h(app_url('../assets/admin-packages.css', 'admin')); ?>"><?php endif; ?>
+<?php if (in_array($active, ['rate-card','terms'], true)): ?><script src="<?php echo h(app_url('../assets/admin-list-reorder.js', 'admin')); ?>" defer></script><?php endif; ?>
 <?php if ($active === 'bookings' && basename($_SERVER['SCRIPT_FILENAME'] ?? '') === 'bookings.php'): ?><link rel="stylesheet" href="<?php echo h(app_url('../assets/admin-bookings.css', 'admin')); ?>"><?php endif; ?>
-<?php if (in_array($active, ['rate-card','terms','reviews','gallery','blog-images'], true)): ?><link rel="stylesheet" href="<?php echo h(app_url('../assets/admin-management-compact.css', 'admin')); ?>"><?php endif; ?>
+<?php if (in_array($active, ['rate-card','terms','reviews','gallery','blog-images','leads'], true)): ?><link rel="stylesheet" href="<?php echo h(app_url('../assets/admin-management-compact.css', 'admin')); ?>"><?php endif; ?>
 <?php if ($active === 'dashboard'): ?><link rel="stylesheet" href="<?php echo h(app_url('../assets/admin-dashboard-compact.css', 'admin')); ?>"><?php endif; ?>
 <?php if ($active === 'email'): ?><link rel="stylesheet" href="<?php echo h(app_url('../assets/admin-email.css', 'admin')); ?>"><?php endif; ?>
-</head>
+<?php if ($active === 'vendors'): ?><link rel="stylesheet" href="<?= h(app_url('../assets/admin-vendors.css', 'admin')) ?>"><?php endif; ?>
+<?php if (in_array($active, ['employees', 'employee-profile'], true)): ?><link rel="stylesheet" href="<?= h(app_url('../assets/admin-employees.css', 'admin')) ?>"><?php endif; ?>
+<?php if ($description !== null || in_array($active, ['referrals', 'vendors', 'employees', 'employee-profile'], true)): ?><link rel="stylesheet" href="<?php echo h(app_url('../assets/admin-screen-header.css', 'admin')); ?>"><?php endif; ?>
+<?php if (in_array($active, ['leads','bookings','packages','rate-card','terms','reviews','client-login-logs','gallery','blog-images','email','referrals'], true)): ?>
+<link rel="stylesheet" href="<?php echo h(app_url('../assets/admin-search.css', 'admin')); ?>">
+<script src="<?php echo h(app_url('../assets/admin-search.js', 'admin')); ?>" defer></script>
+<?php endif; ?>
+<style>
+.admin-packages .package-table th{font-size:8px!important;padding:7px!important}.admin-packages .package-table td{font-size:9px!important;padding:6px!important}.admin-packages .package-table input,.admin-packages .package-table textarea{font-size:10px!important;padding:6px 7px!important}.admin-packages .package-table .package-active-check{font-size:9px!important}.admin-packages .package-table-help{font-size:10px!important}.admin-packages .package-toolbar .btn,.admin-packages .package-filters a{font-size:9px!important}
+.admin-packages .package-toolbar{display:flex;align-items:center;justify-content:space-between}.admin-packages .package-toolbar>#addPackage{display:inline-flex!important;margin-left:auto}
+.admin-packages .package-save-bar{display:flex;align-items:center;justify-content:flex-end;gap:12px}.admin-packages .package-save-bar>span{margin-right:auto}.admin-packages #savePackages{margin-left:auto}
+.payment-breakdown-input{width:125px;max-width:100%;margin:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;text-align:right;font:inherit;font-weight:700;color:inherit}.payment-breakdown-input:focus{outline:1px dotted currentColor;outline-offset:2px}
+.mobile-admin-menu-toggle,.admin-sidebar-backdrop{display:none}
+@media(max-width:980px){
+  body .shell{display:block;min-height:100vh}
+  .mobile-admin-menu-toggle{position:fixed;display:flex;align-items:center;gap:8px;top:10px;left:10px;z-index:1002;border:1px solid #dbe4da;border-radius:9px;background:#173c30;color:#fff;padding:9px 12px;font:600 13px/1.2 Inter,sans-serif;box-shadow:0 4px 16px #18372d30;cursor:pointer}
+  .mobile-admin-menu-toggle span:first-child{font-size:17px;line-height:1}
+  .admin-sidebar-backdrop{position:fixed;inset:0;z-index:1000;display:block;border:0;background:rgba(8,24,19,.52);opacity:0;visibility:hidden;transition:opacity .22s ease,visibility .22s ease}
+  body.admin-menu-open{overflow:hidden}
+  body.admin-menu-open .admin-sidebar-backdrop{opacity:1;visibility:visible}
+  body .shell>.side{position:fixed!important;inset:0 auto 0 0;width:min(320px,86vw);height:100vh;height:100dvh;max-height:100dvh;z-index:1001;display:flex!important;flex-direction:column;align-items:stretch;gap:2px;padding:18px 16px 20px;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;transform:translateX(-105%);transition:transform .24s ease;box-shadow:16px 0 40px #091b15aa}
+  body.admin-menu-open .shell>.side{transform:translateX(0)}
+  body .shell>.side .brand{flex:0 0 auto;grid-column:auto;margin:0 0 18px;padding:2px 4px}
+  body .shell>.side>a{flex:0 0 auto;width:100%;min-height:46px;margin:0;padding:11px 12px;display:flex;align-items:center;gap:11px}
+  body .shell>.side form{margin-top:auto;padding-top:12px}
+  body .shell>.side .admin-logout{min-height:44px}
+  body .shell>.main{padding-top:68px}
+  .mobile-admin-menu-toggle{min-height:44px}
+  body .shell>.side{padding-top:64px;visibility:hidden}
+  body.admin-menu-open .shell>.side{visibility:visible}
+}
+@media(prefers-reduced-motion:reduce){.admin-sidebar-backdrop,.shell>.side,.mobile-admin-menu-toggle{transition:none!important}}
+.delete-icon{background:#bd453d;color:#fff;border:0;box-shadow:0 6px 14px -8px rgba(189,69,61,.9)}.delete-icon:before{content:'';position:absolute;left:11px;top:12px;width:14px;height:14px;border:2px solid currentColor;border-top:0;border-radius:1px 1px 3px 3px}.delete-icon:after{content:'';position:absolute;left:9px;top:9px;width:18px;height:2px;background:currentColor;box-shadow:5px -3px 0 -0.5px currentColor}
+.main .admin-table-pagination{display:flex;justify-content:flex-end;align-items:center;flex-wrap:wrap;gap:9px;margin:12px 0 2px;color:#68766c;font:500 12px/1.3 Inter,sans-serif;font-variant-numeric:tabular-nums}
+.main .admin-table-pagination>span:first-child{white-space:nowrap;padding:0 3px}
+.main .admin-table-pagination>span:last-child{display:inline-flex;align-items:center;gap:8px;padding:4px 5px 4px 10px;border:1px solid #e1e7dc;border-radius:9px;background:#fff;box-shadow:0 3px 10px rgba(28,55,39,.05);white-space:nowrap}
+.main .admin-table-pagination>span:last-child>span{color:#425a49;font-weight:700}
+.main .admin-table-pagination button{display:inline-grid;place-items:center;width:30px;height:30px;padding:0;border:1px solid #dfe7da;border-radius:7px;background:#f8faf6;color:#31543b;font:600 20px/1 Inter,sans-serif;cursor:pointer;transition:background .16s ease,border-color .16s ease,color .16s ease}
+.main .admin-table-pagination button:hover:not(:disabled){background:#eaf2e8;border-color:#bdcfb9;color:#204638}
+.main .admin-table-pagination button:disabled{background:#f5f6f2;color:#a0aaa0;opacity:1;cursor:default}
+@media(max-width:480px){.main .admin-table-pagination{gap:6px;font-size:11px}.main .admin-table-pagination>span:last-child{gap:5px;padding-left:7px}.main .admin-table-pagination button{width:28px;height:28px}}
+</style></head>
 <body class="admin-<?php echo h($active); ?>">
 <div class="shell">
-<aside class="side">
-  <div class="brand"><img src="<?php echo h(app_url('../assets/logo.jpeg', 'admin')); ?>" alt=""><strong>Anantha Admin</strong></div>
-  <a class="<?php echo $active === 'dashboard' ? 'on' : ''; ?>" href="<?php echo h(app_url('dashboard.php', 'admin')); ?>">Dashboard</a>
-  <a class="<?php echo $active === 'bookings' ? 'on' : ''; ?>" href="<?php echo h(app_url('bookings.php', 'admin')); ?>">Bookings & Payments</a>
-  <a class="<?php echo $active === 'packages' ? 'on' : ''; ?>" href="<?php echo h(app_url('packages.php', 'admin')); ?>">Packages</a>
-  <a class="<?php echo $active === 'referrals' ? 'on' : ''; ?>" href="<?php echo h(app_url('referrals.php', 'admin')); ?>">Referrals &amp; Logs</a>
-  <a class="<?php echo $active === 'email' ? 'on' : ''; ?>" href="<?php echo h(app_url('email.php', 'admin')); ?>">Email &amp; Logs</a>
-  <a class="<?php echo $active === 'rate-card' ? 'on' : ''; ?>" href="<?php echo h(app_url('rate-card.php', 'admin')); ?>">Rate Card</a>
-  <a class="<?php echo $active === 'terms' ? 'on' : ''; ?>" href="<?php echo h(app_url('terms.php', 'admin')); ?>">Terms</a>
-  <a class="<?php echo $active === 'reviews' ? 'on' : ''; ?>" href="<?php echo h(app_url('reviews.php', 'admin')); ?>">Reviews</a>
-  <a class="<?php echo $active === 'gallery' ? 'on' : ''; ?>" href="<?php echo h(app_url('gallery.php', 'admin')); ?>">Gallery</a>
-  <a class="<?php echo $active === 'blog-images' ? 'on' : ''; ?>" href="<?php echo h(app_url('blog-images.php', 'admin')); ?>">Blog Images</a>
-  <a href="<?php echo h(app_url('../availability.php', 'admin')); ?>" target="_blank">Public Calendar</a>
-  <form method="POST" action="<?php echo h(app_url('logout.php','admin')); ?>"><button type="submit" class="admin-logout">Logout</button></form>
+<button class="mobile-admin-menu-toggle" id="adminMenuToggle" type="button" aria-expanded="false" aria-controls="adminSidebar" aria-label="Open navigation"><span aria-hidden="true">☰</span><span>Menu</span></button>
+<button class="admin-sidebar-backdrop" id="adminSidebarBackdrop" type="button" tabindex="-1" aria-label="Close navigation"></button>
+<aside class="side" id="adminSidebar" aria-label="Admin navigation">
+  <div class="brand"><img src="<?= h(app_url('assets/anantha-lotus.png')) ?>" width="288" height="282" alt=""><strong><?= $isEmployee ? 'Anantha Staff' : 'Anantha Admin' ?></strong></div>
+  <?php
+    $navigation = ['dashboard' => 'Dashboard', 'leads' => 'Leads', 'bookings' => 'Bookings & Payments', 'vendors' => 'Vendors',
+        'employees' => 'Employees', 'packages' => 'Packages', 'referrals' => 'Referrals & Logs', 'rate-card' => 'Rate Card',
+        'terms' => 'Terms', 'reviews' => 'Reviews', 'client-login-logs' => 'Client login logs', 'gallery' => 'Gallery', 'blog-images' => 'Blog Images'];
+    if ($isEmployee) {
+        $navigation = ['employee-profile' => 'My profile'] + array_filter(employee_screens(),
+            static fn(string $screen): bool => employee_can_access($admin, $screen), ARRAY_FILTER_USE_KEY);
+    }
+    foreach ($navigation as $screen => $label):
+  ?>
+    <a class="<?= $active === $screen ? 'on' : '' ?>" href="<?= h(app_url($screen . '.php', 'admin')) ?>"><?= admin_nav_icon($screen === 'client-login-logs' ? 'reviews' : $screen) ?><?= h($label) ?></a>
+  <?php endforeach; ?>
+  <a href="<?php echo h(app_url('../availability.php', 'admin')); ?>" target="_blank"><?php echo admin_nav_icon('calendar'); ?>Public Calendar</a>
+  <?php if (!$isEmployee): ?><a class="<?= $active === 'email' ? 'on' : '' ?>" href="<?= h(app_url('email.php', 'admin')) ?>"><?= admin_nav_icon('email') ?>Email &amp; Logs</a><?php endif; ?>
+  <form method="POST" action="<?php echo h(app_url('logout.php','admin')); ?>"><button type="submit" class="admin-logout"><?php echo admin_nav_icon('logout'); ?>Logout</button></form>
 </aside>
+<?php if ($documentPreviews) document_preview_dialog(); ?>
 <main class="main" id="adminMain" tabindex="0" aria-label="Admin content">
+<?php
+if ($description !== null) {
+    admin_screen_header($title, $description, $isEmployee ? null : admin_export_url($active, $_GET), 'Download Excel', $headerActions);
+}
+$exportScreen = basename((string) ($_SERVER['SCRIPT_NAME'] ?? 'dashboard.php'), '.php');
+if (!$isEmployee && $exportScreen === 'booking-form'):
+    $exportHref = admin_export_url($exportScreen, $_GET);
+?>
+<div class="admin-export-toolbar"><span>Export the current screen data and filters</span><a class="btn gold" href="<?php echo h($exportHref); ?>"><i class="fa-solid fa-file-excel" aria-hidden="true"></i> Download Excel</a></div>
+<style>.admin-export-toolbar{display:flex;justify-content:flex-end;align-items:center;gap:12px;margin:0 0 14px;color:#66736d;font-size:.8rem}.admin-export-toolbar .btn{gap:8px;text-decoration:none}@media(max-width:640px){.admin-export-toolbar{justify-content:stretch;flex-direction:column;align-items:stretch}.admin-export-toolbar .btn{width:100%}}</style>
+<?php endif; ?>
 <?php
     return $admin;
 }
@@ -178,6 +353,87 @@ function admin_page_end(): void
 </main>
 </div>
 <script>
+  (() => {
+    const toggle = document.getElementById('adminMenuToggle');
+    const sidebar = document.getElementById('adminSidebar');
+    const backdrop = document.getElementById('adminSidebarBackdrop');
+    const main = document.getElementById('adminMain');
+    if (!toggle || !sidebar || !backdrop || !main) return;
+    const compact = window.matchMedia('(max-width: 980px)');
+    const setMenu = (isOpen) => {
+      document.body.classList.toggle('admin-menu-open', isOpen);
+      main.inert = isOpen;
+      toggle.setAttribute('aria-expanded', String(isOpen));
+      toggle.setAttribute('aria-label', isOpen ? 'Close navigation' : 'Open navigation');
+      toggle.querySelector('span:last-child').textContent = isOpen ? 'Close' : 'Menu';
+      if (isOpen) {
+        (sidebar.querySelector('a.on') ?? sidebar.querySelector('a'))?.focus();
+      } else if (compact.matches) {
+        toggle.focus({ preventScroll: true });
+      }
+    };
+    const closeMenu = () => { if (toggle.getAttribute('aria-expanded') === 'true') setMenu(false); };
+    toggle.addEventListener('click', () => setMenu(toggle.getAttribute('aria-expanded') !== 'true'));
+    backdrop.addEventListener('click', closeMenu);
+    sidebar.querySelectorAll('a').forEach((link) => link.addEventListener('click', closeMenu));
+    document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeMenu(); });
+    compact.addEventListener('change', () => { if (!compact.matches) closeMenu(); });
+  })();
+  (() => {
+    const ignored = ['rate-charge-table','compact-calendar','booking-date-grid','reviews-table','admin-reorder-table','package-table','referral-codes-table','referral-logs-table','mail-history'];
+    document.querySelectorAll('.main .table-wrap table').forEach((table) => {
+      if (ignored.some((name) => table.classList.contains(name)) || table.dataset.adminEnhanced) return;
+      const head = table.tHead?.rows[table.tHead.rows.length - 1], body = table.tBodies[0];
+      if (!head || !body) return;
+      const readRows = () => [...body.rows].filter((row) => row.querySelectorAll('td').length > 1);
+      let rows = readRows();
+      const refreshable = table.hasAttribute('data-admin-refreshable');
+      if (!rows.length && !refreshable) return;
+      table.dataset.adminEnhanced = '1';
+      const hasHeaderSerial = ['no.', 'sl. no.'].includes(head.firstElementChild?.textContent.trim().toLowerCase());
+      if (!hasHeaderSerial) { const serial = document.createElement('th'); serial.textContent = 'No.'; serial.scope = 'col'; serial.style.width = '52px'; head.insertBefore(serial, head.firstElementChild); }
+      [...head.cells].forEach((cell, index) => { if (index === 0 || cell.textContent.trim().toLowerCase() === 'action') return; cell.classList.add('admin-sortable'); cell.addEventListener('click', () => { const ascending = !cell.classList.contains('is-asc'); [...head.cells].forEach((item) => item.classList.remove('is-asc','is-desc')); cell.classList.add(ascending ? 'is-asc' : 'is-desc'); rows.sort((a,b) => (a.cells[index]?.innerText || '').localeCompare(b.cells[index]?.innerText || '', undefined, {numeric:true,sensitivity:'base'}) * (ascending ? 1 : -1)); rows.forEach((row) => body.appendChild(row)); render(); }); });
+      const pager = document.createElement('div'); pager.className = 'admin-table-pagination'; table.parentElement.after(pager); let page = 1; const size = 10;
+      const hideSinglePage = table.hasAttribute('data-admin-hide-single-page-pagination');
+      const render = () => {
+        const pages = Math.ceil(rows.length / size);
+        const showPagination = pages > 0 && (!hideSinglePage || pages > 1);
+        pager.style.display = showPagination ? '' : 'none';
+        if (!rows.length) return;
+        page = Math.min(page, pages);
+        rows.forEach((row, index) => {
+          row.style.display = index >= (page - 1) * size && index < page * size ? '' : 'none';
+          let serial = row.cells[0].querySelector('.grid-row-number');
+          if (!serial) {
+            serial = row.cells[0];
+            if (!serial.classList.contains('admin-row-number')) {
+              serial = document.createElement('td');
+              serial.className = 'admin-row-number';
+              row.insertBefore(serial, row.firstElementChild);
+            }
+          }
+          serial.textContent = String(index + 1);
+        });
+        if (!showPagination) return;
+        pager.innerHTML = `<span>Showing ${(page - 1) * size + 1}–${Math.min(page * size, rows.length)} of ${rows.length}</span><span><button type="button" data-prev aria-label="Previous page" title="Previous page">&lsaquo;</button> <span>Page ${page} of ${pages}</span> <button type="button" data-next aria-label="Next page" title="Next page">&rsaquo;</button></span>`;
+        const previous = pager.querySelector('[data-prev]');
+        const next = pager.querySelector('[data-next]');
+        previous.disabled = page === 1;
+        next.disabled = page === pages;
+        previous.onclick = () => { page--; render(); };
+        next.onclick = () => { page++; render(); };
+      };
+      if (refreshable) {
+        table.addEventListener('admin:rows-replaced', () => {
+          rows = readRows();
+          page = 1;
+          [...head.cells].forEach((cell) => cell.classList.remove('is-asc', 'is-desc'));
+          render();
+        });
+      }
+      render();
+    });
+  })();
   document.querySelectorAll('a[href^="#add-"]').forEach((trigger) => {
     trigger.addEventListener('click', (event) => {
       const panel = document.querySelector(trigger.getAttribute('href'));

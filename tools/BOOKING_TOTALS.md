@@ -12,7 +12,7 @@ The grand total includes the refundable deposit. Verified payments reduce the re
 
 **Save Total & Charges Only** saves pricing without recording a payment. **Save Payment** saves pricing and one instalment together. A missing guest count must be completed in Booking Information before applying automatic charges.
 
-The advance percentage produces a suggested part-payment: that percentage of services plus the complete refundable deposit. It is not an additional charge. Capacity, hold durations and referral settings are policies rather than billable items. Optional extras are monetary Rate Card entries; referral bonus settings are excluded.
+The Rate Card first-payment percentage defaults to 50% of the booking total. The balance due date defaults to 15 calendar days before the event. When pricing is saved, both settings are recorded on the booking. Previously saved pricing keeps its original advance amount until pricing is saved again. Capacity, hold durations and referral settings stay outside the charge calculation. Optional extras come from monetary Rate Card entries.
 
 `event_bookings.rate_card_snapshot` stores the applicable rate catalog, guest count, starting/ending meter readings, calculated electricity units, selected extra keys, labels, quantities, unit rates, calculated line amounts and save time. `booking_pricing_history` stores each actual pricing change, including the original venue amount, discount, payment note, complete snapshot, totals, timestamp and admin identity. Unchanged subsequent payments do not duplicate pricing versions.
 

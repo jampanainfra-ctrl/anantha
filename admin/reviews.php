@@ -1,8 +1,9 @@
 <?php
 require_once __DIR__ . '/../includes/admin_layout.php';
-require_admin();
+require_staff('reviews');
 
 if($_SERVER['REQUEST_METHOD']==='POST' && isset($_POST['google_action'])){
+    require_admin();
     try{
         require_referral_csrf();
         if($_POST['google_action']==='save'){
@@ -19,6 +20,7 @@ if($_SERVER['REQUEST_METHOD']==='POST' && isset($_POST['google_action'])){
 }
 
 $ready = db_ready();
+if ($ready) ensure_booking_review_schema();
 $search = trim($_GET['q'] ?? '');
 $status = $_GET['status'] ?? 'all';
 if (!in_array($status, ['all', 'pending', 'published', 'hidden'], true)) {
@@ -34,18 +36,18 @@ function review_rows(string $search, string $status): array
     $whereParts = [];
     $params = [];
     if ($status !== 'all') {
-        $whereParts[] = 'status = ?';
+        $whereParts[] = 'r.status = ?';
         $params[] = $status;
     }
     if ($search !== '') {
-        $whereParts[] = '(client_name LIKE ? OR event_type LIKE ? OR review_text LIKE ?)';
+        $whereParts[] = '(r.client_name LIKE ? OR r.event_type LIKE ? OR r.review_text LIKE ?)';
         $params[] = '%' . $search . '%';
         $params[] = '%' . $search . '%';
         $params[] = '%' . $search . '%';
     }
 
     $where = $whereParts ? 'WHERE ' . implode(' AND ', $whereParts) : '';
-    $stmt = db()->prepare("SELECT * FROM reviews $where ORDER BY created_at DESC, id DESC");
+    $stmt = db()->prepare("SELECT r.*,b.booking_reference,b.id AS linked_booking_id FROM reviews r LEFT JOIN event_bookings b ON b.id=r.booking_id $where ORDER BY r.created_at DESC,r.id DESC");
     $stmt->execute($params);
     return $stmt->fetchAll();
 }
@@ -53,35 +55,31 @@ function review_rows(string $search, string $status): array
 function render_review_rows(array $reviews, string $search, string $status): string
 {
     ob_start();
-    foreach ($reviews as $review):
-        $formId = 'review-form-' . (int) $review['id'];
+    foreach ($reviews as $rowIndex => $review):
         $back = 'reviews.php?status=' . rawurlencode($status) . ($search !== '' ? '&q=' . rawurlencode($search) : '');
         ?>
-        <tr>
+        <tr><td class="admin-row-number"><?php echo $rowIndex + 1; ?></td>
           <td>
-            <form id="<?php echo h($formId); ?>" method="POST" action="<?php echo h(app_url('actions.php', 'admin')); ?>"></form>
-            <input form="<?php echo h($formId); ?>" type="hidden" name="action" value="save_review">
-            <input form="<?php echo h($formId); ?>" type="hidden" name="back" value="<?php echo h(app_url($back, 'admin')); ?>">
-            <input form="<?php echo h($formId); ?>" type="hidden" name="review_id" value="<?php echo (int) $review['id']; ?>">
-            <input form="<?php echo h($formId); ?>" name="client_name" required value="<?php echo h($review['client_name']); ?>" placeholder="Client name">
+            <input form="reviewsBulkForm" name="reviews[<?php echo (int) $review['id']; ?>][client_name]" required value="<?php echo h($review['client_name']); ?>" placeholder="Client name">
           </td>
-          <td><input form="<?php echo h($formId); ?>" name="event_type" value="<?php echo h($review['event_type']); ?>" placeholder="Wedding"></td>
-          <td><input form="<?php echo h($formId); ?>" type="number" min="1" max="5" name="rating" value="<?php echo h((string) (int) $review['rating']); ?>"></td>
-          <td><textarea form="<?php echo h($formId); ?>" name="review_text" rows="3" required><?php echo h($review['review_text']); ?></textarea></td>
-          <td><select form="<?php echo h($formId); ?>" name="status"><option value="pending" <?php echo $review['status'] === 'pending' ? 'selected' : ''; ?>>Pending</option><option value="published" <?php echo $review['status'] === 'published' ? 'selected' : ''; ?>>Published</option><option value="hidden" <?php echo $review['status'] === 'hidden' ? 'selected' : ''; ?>>Hidden</option></select></td>
-          <td><button form="<?php echo h($formId); ?>" class="btn gold">Update</button></td>
+          <td><?php if(!empty($review['linked_booking_id'])): ?><a href="<?php echo h(app_url('booking-form.php','admin')); ?>?id=<?php echo (int)$review['linked_booking_id']; ?>#payments"><?php echo h($review['booking_reference'] ?: ('#'.$review['linked_booking_id'])); ?></a><?php else: ?><span class="muted-text">—</span><?php endif; ?></td>
+          <td><input form="reviewsBulkForm" name="reviews[<?php echo (int) $review['id']; ?>][event_type]" value="<?php echo h($review['event_type']); ?>" placeholder="Wedding"></td>
+          <td><input form="reviewsBulkForm" type="number" min="1" max="5" name="reviews[<?php echo (int) $review['id']; ?>][rating]" value="<?php echo h((string) (int) $review['rating']); ?>"></td>
+          <td><textarea form="reviewsBulkForm" name="reviews[<?php echo (int) $review['id']; ?>][review_text]" rows="3" required><?php echo h($review['review_text']); ?></textarea></td>
+          <td><select form="reviewsBulkForm" name="reviews[<?php echo (int) $review['id']; ?>][status]"><option value="pending" <?php echo $review['status'] === 'pending' ? 'selected' : ''; ?>>Pending</option><option value="published" <?php echo $review['status'] === 'published' ? 'selected' : ''; ?>>Published</option><option value="hidden" <?php echo $review['status'] === 'hidden' ? 'selected' : ''; ?>>Hidden</option></select></td>
+          <td><span class="muted-text">Edit above</span></td>
           <td>
             <form method="POST" action="<?php echo h(app_url('actions.php', 'admin')); ?>" onsubmit="return confirm('Delete this review?');">
               <input type="hidden" name="action" value="delete_review">
               <input type="hidden" name="back" value="<?php echo h(app_url($back, 'admin')); ?>">
               <input type="hidden" name="review_id" value="<?php echo (int) $review['id']; ?>">
-              <button class="btn red">Delete</button>
+              <button class="icon-btn delete-icon" type="submit" aria-label="Delete review" title="Delete review"><i class="fa-solid fa-trash" aria-hidden="true"></i></button>
             </form>
           </td>
         </tr>
     <?php endforeach;
     if (!$reviews): ?>
-      <tr><td colspan="7">No reviews found. Add Review is at the top of this page.</td></tr>
+      <tr><td colspan="9">No reviews found. Add Review is at the top of this page.</td></tr>
     <?php endif;
     return admin_csrf_forms(ob_get_clean());
 }
@@ -97,14 +95,11 @@ if (isset($_GET['ajax'])) {
     exit;
 }
 
-admin_page_start('Reviews', 'reviews');
+admin_page_start('Reviews', 'reviews', 'Manage and publish customer reviews.');
 ?>
-<div class="top">
-  <div><h1>Reviews</h1><p>Add, search, edit, update, publish, hide or delete website reviews.</p></div>
-</div>
 <?php show_flash(); ?>
 <?php if (!$ready): ?><div class="msg err">Database is not ready. Import database.sql first.</div><?php endif; ?>
-<details class="card add-panel" id="google-connection"<?php echo !google_reviews_configured() ? ' open' : ''; ?>>
+<?php if (admin_user()): ?><details class="card add-panel" id="google-connection"<?php echo !google_reviews_configured() ? ' open' : ''; ?>>
   <summary>Google Maps connection &middot; <?php echo google_reviews_configured() ? 'Key saved' : 'Setup needed'; ?></summary>
   <form class="form-grid" method="POST">
     <input type="hidden" name="google_action" value="save">
@@ -121,8 +116,9 @@ admin_page_start('Reviews', 'reviews');
     <button class="btn" type="submit">Test connection</button>
   </form>
 </details>
+<?php endif; ?>
 
-<details class="card add-panel package-add-panel" id="add-review">
+<?php if (staff_control_available('reviews', 'add')): ?><details class="card add-panel package-add-panel" id="add-review">
   <summary>Add Review</summary>
   <form class="form-grid" method="POST" action="<?php echo h(app_url('actions.php', 'admin')); ?>">
     <input type="hidden" name="action" value="save_review">
@@ -135,28 +131,26 @@ admin_page_start('Reviews', 'reviews');
     <button class="btn gold">Save Review</button>
   </form>
 </details>
+<?php endif; ?>
 
 <section class="card">
   <div class="package-toolbar">
-    <form class="package-search" method="GET" action="<?php echo h(app_url('reviews.php', 'admin')); ?>" id="reviewSearch">
-      <input type="hidden" name="status" id="reviewStatus" value="<?php echo h($status); ?>">
-      <label class="sr-only" for="reviewSearchInput">Search reviews</label>
-      <input id="reviewSearchInput" name="q" value="<?php echo h($search); ?>" placeholder="Search reviews">
-      <button class="icon-btn search-icon" type="submit" aria-label="Search reviews" title="Search reviews"></button>
-      <button class="icon-btn reset-icon" type="button" id="clearReviewSearch" aria-label="Clear search" title="Clear search"></button>
-    </form>
-    <a class="btn gold" href="#add-review">Add Review</a>
+    <?php admin_search_form('reviews.php', 'Search reviews', $search, ['status' => $status], id: 'reviewSearch', results: 'reviewTableBody', bulk: 'reviewsBulkForm'); ?>
+    <div style="display:flex;gap:8px;align-items:center"><?php if (staff_control_available('reviews', 'add')): ?><a class="btn gold" href="#add-review">Add Review</a><?php endif; ?><span data-search-bulk-action="reviewsBulkForm"<?php echo $reviews ? '' : ' hidden'; ?>><button form="reviewsBulkForm" class="btn gold" type="submit">Update All</button></span></div>
   </div>
   <div class="filters review-filters">
     <?php foreach (['all'=>'All reviews','pending'=>'Pending','published'=>'Published','hidden'=>'Hidden'] as $key => $label): ?>
       <a class="<?php echo $status === $key ? 'on' : ''; ?>" href="?status=<?php echo h($key); ?><?php echo $search !== '' ? '&q=' . h(rawurlencode($search)) : ''; ?>" data-status="<?php echo h($key); ?>"><?php echo h($label); ?></a>
     <?php endforeach; ?>
   </div>
-  <div class="table-wrap">
+  <div class="table-wrap" role="region" aria-label="Reviews table" tabindex="0">
+    <form id="reviewsBulkForm" method="POST" action="<?php echo h(app_url('actions.php', 'admin')); ?>"><input type="hidden" name="action" value="save_reviews_bulk"><input type="hidden" name="back" value="<?php echo h(app_url('reviews.php?status=' . rawurlencode($status) . ($search !== '' ? '&q=' . rawurlencode($search) : ''), 'admin')); ?>"></form>
     <table class="reviews-table">
       <thead>
         <tr>
+          <th class="admin-serial-heading" scope="col">Sl. No.</th>
           <th>Client</th>
+          <th>Booking</th>
           <th>Event</th>
           <th>Rating</th>
           <th>Review</th>
@@ -172,54 +166,5 @@ admin_page_start('Reviews', 'reviews');
   </div>
 </section>
 
-<script>
-  const reviewSearch = document.getElementById('reviewSearch');
-  const reviewSearchInput = document.getElementById('reviewSearchInput');
-  const reviewStatus = document.getElementById('reviewStatus');
-  const reviewTableBody = document.getElementById('reviewTableBody');
-  const clearReviewSearch = document.getElementById('clearReviewSearch');
-  const reviewFilters = document.querySelectorAll('.review-filters a');
-
-  const loadReviews = async () => {
-    const params = new URLSearchParams({
-      ajax: '1',
-      status: reviewStatus.value || 'all',
-      q: reviewSearchInput.value || ''
-    });
-    reviewTableBody.classList.add('is-loading');
-    try {
-      const response = await fetch('<?php echo app_url('reviews.php', 'admin'); ?>?' + params.toString(), {
-        headers: { 'X-Requested-With': 'fetch' }
-      });
-      if (!response.ok) throw new Error('Search failed');
-      const data = await response.json();
-      reviewTableBody.innerHTML = data.html;
-      const cleanParams = new URLSearchParams({ status: reviewStatus.value || 'all' });
-      if (reviewSearchInput.value) cleanParams.set('q', reviewSearchInput.value);
-      window.history.replaceState({}, '', '<?php echo app_url('reviews.php', 'admin'); ?>?' + cleanParams.toString());
-    } catch (error) {
-      reviewSearch.submit();
-    } finally {
-      reviewTableBody.classList.remove('is-loading');
-    }
-  };
-
-  reviewSearch.addEventListener('submit', (event) => {
-    event.preventDefault();
-    loadReviews();
-  });
-  clearReviewSearch.addEventListener('click', () => {
-    reviewSearchInput.value = '';
-    loadReviews();
-  });
-  reviewFilters.forEach((link) => {
-    link.addEventListener('click', (event) => {
-      event.preventDefault();
-      reviewStatus.value = link.dataset.status || 'all';
-      reviewFilters.forEach((item) => item.classList.toggle('on', item === link));
-      loadReviews();
-    });
-  });
-</script>
 
 <?php admin_page_end(); ?>

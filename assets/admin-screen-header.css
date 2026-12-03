@@ -1,0 +1,68 @@
+.admin-screen-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 18px 24px;
+  padding: clamp(20px, 3vw, 36px);
+  margin-bottom: 18px;
+  border: 1px solid #245540;
+  border-radius: 16px;
+  background: linear-gradient(115deg, #133a2e, #245843);
+  color: #fff;
+}
+
+.admin-screen-title { min-width: 0; }
+
+.main .admin-screen-title h1 {
+  margin: 0;
+  color: inherit;
+  font-size: clamp(27px, 3vw, 40px);
+  line-height: 1.12;
+  letter-spacing: -.035em;
+  overflow-wrap: anywhere;
+}
+
+body[class^="admin-"] .main .admin-screen-title p {
+  margin: 8px 0 0;
+  color: #e0ece4;
+  font-size: 14px !important;
+}
+
+.admin-screen-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  max-width: 100%;
+  margin-inline-start: auto;
+}
+
+.admin-screen-header .admin-screen-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 44px;
+  max-width: 100%;
+  padding: 9px 15px;
+  border: 1px solid #ffffff6b;
+  border-radius: 8px;
+  background: #ffffff16;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 650;
+  text-align: center;
+  text-decoration: none;
+}
+
+.admin-screen-header .admin-screen-button:hover { background: #ffffff2e; }
+.main .admin-screen-header .admin-screen-button:focus-visible {
+  outline: 2px solid #f3d28a;
+  outline-offset: 3px;
+}
+
+@media (max-width: 520px) {
+  .admin-screen-header { gap: 14px; }
+  .admin-screen-actions { width: 100%; margin-inline-start: 0; }
+}

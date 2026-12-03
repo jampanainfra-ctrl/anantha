@@ -1,7 +1,7 @@
 <?php
 require_once __DIR__ . '/_bootstrap.php';
 api_require_db();
-api_require_admin();
+api_require_admin('bookings');
 
 $input = trim((string) ($_GET['q'] ?? ''));
 $excludeId = (int) ($_GET['exclude_id'] ?? 0);

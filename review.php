@@ -42,7 +42,7 @@ $averageRating = (float)($googleReviewData['rating'] ?? 0);
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Reviews | <?php echo SITE_NAME; ?></title>
-<link rel="icon" href="<?php echo h(app_url('assets/logo.jpeg', '')); ?>">
+<?php include __DIR__ . '/includes/brand_icons.php'; ?>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -56,6 +56,11 @@ header{position:fixed;top:0;left:0;right:0;z-index:100;padding:18px 0;transition
 .rating-stars{display:flex;gap:6px;margin-top:8px}.rating-stars input{position:absolute;opacity:0;pointer-events:none}.rating-stars label{width:34px;height:34px;display:grid;place-items:center;margin:0;border-radius:50%;cursor:pointer;color:rgba(228,218,195,.42);font-size:1.5rem;line-height:1;transition:color .18s ease,transform .18s ease,background .18s ease}.rating-stars label.active,.rating-stars label:hover{color:#f4c16b;background:rgba(244,193,107,.12);transform:translateY(-2px)}.source-badge{display:inline-flex;margin-top:7px;border-radius:999px;background:#fff4de;color:#815501;padding:5px 8px;font-style:normal;font-size:.72rem;font-weight:900}
 .google-card{margin-bottom:16px;padding:18px;border-radius:8px;background:rgba(255,255,255,.08);border:1px solid rgba(228,218,195,.18)}.google-card strong{display:block;color:#fff}.google-card p{margin:8px 0 14px;color:rgba(228,218,195,.78)}
 .nav-links a:hover,.nav-links a.active{color:var(--gold);font-weight:800}
+.review-rating { min-inline-size: 0; margin: 13px 0 0; padding: 0; border: 0; }
+.review-rating legend { padding: 0; color: var(--gold); font-size: .8rem; font-weight: 700; }
+.rating-stars { position: relative; flex-wrap: wrap; }
+.rating-stars input[type="radio"] { inset: 0 auto auto 0; width: 1px; height: 1px; margin: 0; padding: 0; }
+.rating-stars input:focus-visible + label { outline: 2px solid currentColor; outline-offset: 2px; }
 </style>
 </head>
 <body>
@@ -125,14 +130,15 @@ header{position:fixed;top:0;left:0;right:0;z-index:100;padding:18px 0;transition
       <?php if ($error): ?><div class="msg err"><?php echo h($error); ?></div><?php endif; ?>
       <label>Name<input name="client_name" required value="<?php echo h($name); ?>" placeholder="Your name"></label>
       <label>Event type<input name="event_type" value="<?php echo h($event); ?>" placeholder="Wedding, birthday, reception"></label>
-      <label>Rating
-        <div class="rating-stars" id="ratingStars" aria-label="Choose rating">
+      <fieldset class="review-rating">
+        <legend>Rating</legend>
+        <div class="rating-stars" id="ratingStars">
           <?php for ($i = 1; $i <= 5; $i++): ?>
             <input id="rating<?php echo $i; ?>" type="radio" name="rating" value="<?php echo $i; ?>" <?php echo $rating === $i ? 'checked' : ''; ?>>
-            <label for="rating<?php echo $i; ?>" title="<?php echo $i; ?> star<?php echo $i > 1 ? 's' : ''; ?>">&#9733;</label>
+            <label for="rating<?php echo $i; ?>" aria-label="<?php echo $i; ?> star<?php echo $i > 1 ? 's' : ''; ?>">&#9733;</label>
           <?php endfor; ?>
         </div>
-      </label>
+      </fieldset>
       <label>Review<textarea name="review_text" rows="5" required placeholder="Tell us what made your celebration special"><?php echo h($text); ?></textarea></label>
       <button class="btn" type="submit" <?php echo !$ready ? 'disabled' : ''; ?>>Send feedback</button>
     </form>

@@ -9,7 +9,7 @@ require_once __DIR__ . '/includes/config.php';
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Venue | <?php echo SITE_NAME; ?></title>
 <meta name="description" content="Explore Anantha Event Lawns venue spaces in Kommadi, Madhurawada, Visakhapatnam.">
-<link rel="icon" href="<?php echo h(app_url('assets/logo.jpeg', '')); ?>">
+<?php include __DIR__ . '/includes/brand_icons.php'; ?>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">

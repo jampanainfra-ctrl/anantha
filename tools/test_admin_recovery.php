@@ -25,7 +25,7 @@ try{
     recovery_check(valid_admin_reset_token($first),'valid requested token accepted');
     $row=db()->query('SELECT * FROM admin_password_resets ORDER BY id DESC LIMIT 1')->fetch();recovery_check($row['token_hash']===hash('sha256',$first)&&!in_array($first,$row,true),'only token hash stored in reset table');
     $mail=db()->query('SELECT * FROM email_outbox ORDER BY id DESC LIMIT 1')->fetch();recovery_check($mail['recipient']==='recovery@example.test','reset sent to registered admin rather than general alert address');
-    recovery_check(str_contains($mail['body_text'],'https://admin.example.test/anantha/ceoadmin/reset-password/')&&!str_contains($mail['body_text'],'attacker.example.test'),'reset origin does not trust Host header');
+    recovery_check(str_contains($mail['body_text'],'https://admin.example.test'.app_url('reset-password.php','admin'))&&!str_contains($mail['body_text'],'attacker.example.test'),'reset origin does not trust Host header');
     recovery_check(str_contains($mail['body_html'],'>Reset password</a>'),'email has clickable reset button');
     request_admin_password_reset('recovery@example.test','127.0.0.1');$second=recovery_latest_token();recovery_check($second!==$first&&!valid_admin_reset_token($first)&&valid_admin_reset_token($second),'new request invalidates previous link');
     recovery_rejected(fn()=>complete_admin_password_reset($second,'short','short'),'short password rejected');
@@ -54,6 +54,6 @@ try{
     recovery_check(!mail_settings()['enabled'],'test delivery remains paused');
     echo 'PASS: '.$checks." admin recovery checks (isolated database; no emails sent).\n";
 }finally{
-    if(db()->inTransaction())db()->rollBack();db()->exec('USE `anantha`');db()->exec('DROP DATABASE IF EXISTS `'.$database.'`');
+    if(db()->inTransaction())db()->rollBack();db()->exec('DROP DATABASE IF EXISTS `'.$database.'`');
     if(is_file($settingsPath))unlink($settingsPath);session_destroy();putenv('ANANTHA_MAIL_SETTINGS_PATH');putenv('ANANTHA_APP_ORIGIN');
 }

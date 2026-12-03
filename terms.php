@@ -1,11 +1,7 @@
 <?php
 require_once __DIR__ . '/includes/config.php';
 
-$terms = [];
-if (db_ready()) {
-    ensure_terms_schema();
-    $terms = db()->query('SELECT title, term_text FROM site_terms WHERE is_active=1 ORDER BY display_order ASC, id ASC')->fetchAll();
-}
+$terms = published_site_terms();
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -13,7 +9,7 @@ if (db_ready()) {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Terms & Conditions | <?php echo h(SITE_NAME); ?></title>
-<link rel="icon" href="<?php echo h(app_url('assets/logo.jpeg', '')); ?>">
+<?php include __DIR__ . '/includes/brand_icons.php'; ?>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -43,14 +39,19 @@ if (db_ready()) {
       </div>
       <div class="terms">
         <?php foreach ($terms as $term): ?>
-          <article class="term"><h2><?php echo h($term['title']); ?></h2><p><?php echo h($term['term_text']); ?></p></article>
+          <article class="term" id="term-<?php echo (int) $term['id']; ?>" style="scroll-margin-top: 110px">
+            <h2><?php echo h($term['title']); ?></h2><p><?php echo nl2br(h($term['term_text'])); ?></p>
+          </article>
         <?php endforeach; ?>
+        <?php if (!$terms): ?>
+          <p>The booking terms are currently unavailable. Please call <a href="tel:+917995011199">+91 79950 11199</a> to confirm them with the venue team.</p>
+        <?php endif; ?>
       </div>
     </div>
   </section>
 </main>
 <?php include __DIR__ . '/includes/public_footer.php'; ?>
-<?php include __DIR__ . '/includes/chatbot.php'; ?>
+<?php $chatbotTerms = $terms; include __DIR__ . '/includes/chatbot.php'; ?>
 <script>
 const header=document.getElementById('siteHeader');window.addEventListener('scroll',()=>header.classList.toggle('scrolled',window.scrollY>40));
 const menuToggle=document.getElementById('menuToggle');const menuClose=document.getElementById('menuClose');const navLinks=document.getElementById('navLinks');const navBackdrop=document.getElementById('navBackdrop');

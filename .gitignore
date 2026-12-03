@@ -1,5 +1,7 @@
 /.env
 /.env.*
+!/.env.example
+/.release/
 /storage/sessions/
 /storage/*.json
 /storage/*.log
@@ -13,3 +15,7 @@ Thumbs.db
 
 /storage/mail-settings.php
 /storage/google-reviews-settings.php
+/uploads/clients/*
+!/uploads/clients/.htaccess
+/uploads/penalties/*
+!/uploads/penalties/.htaccess

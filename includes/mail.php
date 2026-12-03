@@ -1,4 +1,19 @@
 <?php
+
+function email_outbox_search(string $status, string $search): array
+{
+    $conditions = $params = [];
+    if (in_array($status, ['pending', 'sent', 'failed', 'sending'], true)) {
+        $conditions[] = 'status=?';
+        $params[] = $status;
+    }
+    if ($search !== '') {
+        $conditions[] = '(recipient LIKE ? OR subject LIKE ?)';
+        $term = '%' . $search . '%';
+        array_push($params, $term, $term);
+    }
+    return [$conditions ? ' WHERE ' . implode(' AND ', $conditions) : '', $params];
+}
 /** Shared PHP mail / SMTP delivery and a durable email outbox. */
 function mail_settings_path(): string
 {
@@ -6,10 +21,13 @@ function mail_settings_path(): string
 }
 function mail_settings(): array
 {
-    $defaults = ['transport'=>'php_mail','enabled'=>false,'host'=>'','port'=>587,'security'=>'tls','auth'=>true,'username'=>'','password'=>'','from_email'=>'','from_name'=>SITE_NAME,'admin_email'=>CONTACT_EMAIL,'customer_emails'=>true,'admin_alerts'=>true];
+    $defaults = ['transport'=>'smtp','enabled'=>false,'host'=>'smtp.gmail.com','port'=>587,'security'=>'tls','auth'=>true,'username'=>CONTACT_EMAIL,'password'=>'','from_email'=>CONTACT_EMAIL,'from_name'=>SITE_NAME,'admin_email'=>CONTACT_EMAIL,'customer_emails'=>true,'admin_alerts'=>true];
     $path=mail_settings_path();
     $saved=is_file($path) ? require $path : [];
     if(is_array($saved) && $saved && !isset($saved['transport']))$saved['transport']='smtp';
+    if (is_array($saved) && strcasecmp($saved['from_email'] ?? '', 'anantha@gmail.com') === 0) {
+        $saved['from_email'] = CONTACT_EMAIL;
+    }
     return array_replace($defaults,is_array($saved)?$saved:[]);
 }
 function mail_configuration_errors(array $settings): array
@@ -89,11 +107,26 @@ function ensure_mail_schema(): void
 }
 function mail_template(string $heading,string $intro,array $rows): array
 {
-    $html='<html lang="en"><body style="margin:0;padding:24px;background:#f3f5ef;font-family:Arial,sans-serif;color:#24432f"><main style="max-width:600px;margin:auto;background:#fff;border:1px solid #e2e8dc;border-radius:14px;overflow:hidden"><div style="padding:24px;background:#173d2d;color:#fff"><strong style="font-size:24px">Anantha</strong><div style="font-size:12px;letter-spacing:2px;color:#e5bd77;margin-top:5px">EVENT LAWNS</div></div><div style="padding:26px"><h1 style="font-size:24px;line-height:1.3;margin:0 0 16px">'.h($heading).'</h1><p style="font-size:15px;line-height:1.7">'.h($intro).'</p><table style="width:100%;border-collapse:collapse;font-size:14px">';
+    $origin = rtrim(getenv('ANANTHA_APP_ORIGIN') ?: '', '/');
+    $brand = '<strong style="font-size:24px">Anantha</strong><div style="font-size:12px;letter-spacing:2px;color:#e5bd77;margin-top:5px">EVENT LAWNS</div>';
+    if (filter_var($origin, FILTER_VALIDATE_URL) && in_array(parse_url($origin, PHP_URL_SCHEME), ['http', 'https'], true)) {
+        $logo = h($origin . app_url('assets/anantha-logo.png'));
+        $brand = '<img src="'.$logo.'" alt="'.h(SITE_NAME).'" width="144" height="82" style="display:block;color:#e5bd77;font-size:18px">';
+    }
+    $html='<html lang="en"><body style="margin:0;padding:24px;background:#f3f5ef;font-family:Arial,sans-serif;color:#24432f"><main style="max-width:600px;margin:auto;background:#fff;border:1px solid #e2e8dc;border-radius:14px;overflow:hidden"><div style="padding:24px;background:#173d2d;color:#fff">'.$brand.'</div><div style="padding:26px"><h1 style="font-size:24px;line-height:1.3;margin:0 0 16px">'.h($heading).'</h1><p style="font-size:15px;line-height:1.7">'.h($intro).'</p><table style="width:100%;border-collapse:collapse;font-size:14px">';
     $text=SITE_NAME."\n\n".$heading."\n".$intro."\n\n";
     foreach($rows as $label=>$value){
         $display=nl2br(h((string)$value));
-        if($label==='Reset link' && filter_var($value,FILTER_VALIDATE_URL) && in_array(parse_url($value,PHP_URL_SCHEME),['http','https'],true))$display='<a style="display:inline-block;padding:11px 15px;background:#244c34;color:#fff;text-decoration:none;border-radius:7px" href="'.h($value).'">Reset password</a><br><small style="display:block;margin-top:10px;word-break:break-all">'.h($value).'</small>';
+        $buttonLabel = match ($label) {
+            'Reset link' => 'Reset password',
+            'Setup link' => 'Get starter password',
+            'Review link' => 'Write your review',
+            'Payment link' => 'Open booking payments',
+            default => '',
+        };
+        if ($buttonLabel !== '' && filter_var($value, FILTER_VALIDATE_URL) && in_array(parse_url($value, PHP_URL_SCHEME), ['http', 'https'], true)) {
+            $display = '<a style="display:inline-block;padding:11px 15px;background:#244c34;color:#fff;text-decoration:none;border-radius:7px" href="'.h($value).'">'.h($buttonLabel).'</a><br><small style="display:block;margin-top:10px;word-break:break-all">'.h($value).'</small>';
+        }
         $html.='<tr><th style="padding:12px 0;border-bottom:1px solid #e8ede2;text-align:left;vertical-align:top;width:42%;font-weight:normal;color:#687b5c">'.h((string)$label).'</th><td style="padding:12px 0 12px 15px;border-bottom:1px solid #e8ede2;overflow-wrap:anywhere">'.$display.'</td></tr>';
         $text.=$label.': '.$value."\n";
     }
@@ -112,7 +145,8 @@ function queue_mail(string $key,string $event,string $recipient,string $audience
 function mail_schedule_dispatch(): void
 {
     static $registered=false;
-    if($registered || PHP_SAPI==='cli' || empty(mail_settings()['enabled']))return;
+    $settings = mail_settings();
+    if($registered || PHP_SAPI==='cli' || empty($settings['enabled']) || mail_configuration_errors($settings))return;
     $registered=true;
     register_shutdown_function(function(){
         if(function_exists('fastcgi_finish_request'))fastcgi_finish_request();
@@ -176,24 +210,47 @@ function send_application_mail(array $message): void
         create_application_mailer($message)->send();
         return;
     }
-    if(!function_exists('mail'))throw new RuntimeException('PHP mail is unavailable on this server.');
+    if(!function_exists('mail'))throw new PhpMailDeliveryException('PHP mail() is unavailable on this server. Ask the host to enable it or select SMTP.');
     $payload=application_php_mail_payload($message,$settings);
-    // Use the same native PHP function as a simple mail($to, $subject, $body, $headers) script.
-    // A false result must remain a failed outbox entry, rather than a successful delivery.
-    if(!@mail($payload['to'],$payload['subject'],$payload['body'],$payload['headers'])){
-        throw new RuntimeException('PHP mail did not accept this message.');
+    $warning = '';
+    set_error_handler(static function (int $severity, string $message) use (&$warning): bool {
+        $warning = strtolower($message);
+        return true;
+    }, E_WARNING);
+    try {
+        $accepted = mail($payload['to'], $payload['subject'], $payload['body'], $payload['headers']);
+    } finally {
+        restore_error_handler();
+    }
+    if (!$accepted) {
+        $problem = match (true) {
+            str_contains($warning, 'failed to connect') => 'PHP mail() could not connect to the server mail relay. Check the host’s SMTP and smtp_port settings.',
+            str_contains($warning, 'failed to execute'), str_contains($warning, 'could not execute') => 'PHP mail() could not run sendmail. Ask the host to check sendmail_path.',
+            default => 'The server mail service rejected the message. Ask the host to check the mail log and sender authorization.',
+        };
+        throw new PhpMailDeliveryException($problem);
     }
 }
-function process_mail_queue(int $limit=20,?callable $testSender=null): array
+class PhpMailDeliveryException extends RuntimeException {}
+
+function process_mail_queue(int $limit=20,?callable $testSender=null,?int $onlyEmailId=null): array
 {
     if($testSender!==null && PHP_SAPI!=='cli')throw new RuntimeException('Test transport is CLI only.');
     ensure_mail_schema();
-    $result=['sent'=>0,'failed'=>0,'paused'=>empty(mail_settings()['enabled'])];
+    $settings = mail_settings();
+    $result=['sent'=>0,'failed'=>0,'paused'=>empty($settings['enabled'])];
     if($result['paused'])return $result;
-    db()->exec("UPDATE email_outbox SET status='failed',locked_until=NULL,last_error='Delivery was interrupted after the retry limit. Review before retrying.' WHERE status='sending' AND locked_until<NOW() AND attempts>=5");
+    if (mail_configuration_errors($settings)) throw new RuntimeException('Email connection settings are incomplete. Save the sender and valid connection settings before sending.');
+    $idFilter = $onlyEmailId === null ? '' : ' AND id=?';
+    $params = $onlyEmailId === null ? [] : [$onlyEmailId];
+    $expire = db()->prepare("UPDATE email_outbox SET status='failed',locked_until=NULL,last_error='Delivery was interrupted after the retry limit. Review before retrying.' WHERE status='sending' AND locked_until<NOW() AND attempts>=5" . $idFilter);
+    $expire->execute($params);
+    $claim = db()->prepare("SELECT * FROM email_outbox WHERE ((status IN ('pending','failed') AND next_attempt_at<=NOW() AND attempts<5) OR (status='sending' AND locked_until<NOW() AND attempts<5))" . $idFilter . " ORDER BY id LIMIT 1 FOR UPDATE");
     for($i=0;$i<max(1,min(100,$limit));$i++){
         db()->beginTransaction();
-        $message=db()->query("SELECT * FROM email_outbox WHERE ((status IN ('pending','failed') AND next_attempt_at<=NOW() AND attempts<5) OR (status='sending' AND locked_until<NOW() AND attempts<5)) ORDER BY id LIMIT 1 FOR UPDATE")->fetch();
+        $claim->execute($params);
+        $message = $claim->fetch();
+        $claim->closeCursor();
         if(!$message){db()->commit();break;}
         db()->prepare("UPDATE email_outbox SET status='sending',attempts=attempts+1,locked_until=DATE_ADD(NOW(),INTERVAL 5 MINUTE) WHERE id=?")->execute([$message['id']]);
         db()->commit();
@@ -203,9 +260,11 @@ function process_mail_queue(int $limit=20,?callable $testSender=null): array
             $result['sent']++;
         }catch(Throwable $e){
             // Log a useful category, never SMTP replies, credentials or customer content.
-            $error=mail_settings()['transport']==='php_mail'
-                ? 'PHP mail delivery failed. The web server needs a working mail relay or sendmail configuration.'
-                : 'SMTP delivery failed. Check the sender account, SMTP settings and provider access.';
+            $error = match (true) {
+                $e instanceof PhpMailDeliveryException => $e->getMessage(),
+                $settings['transport'] === 'php_mail' => 'PHP mail delivery failed. Check the server mail settings and sender address.',
+                default => 'SMTP delivery failed. Check the sender account, SMTP settings and provider access.',
+            };
             db()->prepare("UPDATE email_outbox SET status='failed',last_error=?,locked_until=NULL,next_attempt_at=DATE_ADD(NOW(),INTERVAL ? MINUTE) WHERE id=?")->execute([$error,min(60,5*(2**(int)$message['attempts'])),$message['id']]);
             $result['failed']++;
         }

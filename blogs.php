@@ -32,7 +32,7 @@ $posts = [
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Blogs | <?php echo h(SITE_NAME); ?></title>
 <meta name="description" content="Venue planning blogs and guides from Anantha Event Lawns in Kommadi, Madhurawada, Visakhapatnam.">
-<link rel="icon" href="<?php echo h(app_url('assets/logo.jpeg', '')); ?>">
+<?php include __DIR__ . '/includes/brand_icons.php'; ?>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="<?php echo h(app_url('assets/blog-images.css')); ?>">

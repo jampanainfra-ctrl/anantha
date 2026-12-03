@@ -1,0 +1,61 @@
+.main .admin-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: min(100%, 370px);
+  min-width: 0;
+  padding: 4px 5px 4px 11px;
+  border: 1px solid #d6e2d9;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.main .admin-search:focus-within { border-color: #7ba997; }
+
+body[class^="admin-"] .main .admin-search > input.admin-search-input[type="search"] {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  margin: 0;
+  padding: 4px 2px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #193e31;
+  box-shadow: none;
+}
+
+.admin-search-input::-webkit-search-cancel-button { display: none; }
+
+body[class^="admin-"] .main .admin-search .admin-search-icon {
+  position: relative;
+  display: inline-grid;
+  flex: 0 0 36px;
+  width: 36px;
+  min-height: 36px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid #d7e4da;
+  border-radius: 7px;
+  background: #f7faf7;
+  color: #24523f;
+  cursor: pointer;
+}
+
+body[class^="admin-"] .main .admin-search .admin-search-submit { border-color: #215340; background: #215340; color: #fff; }
+body[class^="admin-"] .main .admin-search .admin-search-submit:hover { background: #326954; }
+body[class^="admin-"] .main .admin-search .admin-search-clear:hover { background: #e9f2eb; }
+.main .admin-search .admin-search-icon:focus-visible { outline: 2px solid #337f64; outline-offset: 2px; }
+.main .admin-search .admin-search-icon[aria-disabled="true"] { opacity: .5; cursor: default; }
+
+.admin-search-icon::before,
+.admin-search-icon::after { position: absolute; content: ''; pointer-events: none; }
+.admin-search-submit::before { width: 12px; height: 12px; margin: -3px 3px 0 0; border: 2px solid currentColor; border-radius: 50%; }
+.admin-search-submit::after { width: 7px; height: 2px; margin: 10px 0 0 11px; border-radius: 2px; background: currentColor; transform: rotate(45deg); }
+.admin-search-clear::before,
+.admin-search-clear::after { width: 15px; height: 2px; border-radius: 2px; background: currentColor; transform: rotate(45deg); }
+.admin-search-clear::after { transform: rotate(-45deg); }
+.card > .admin-search { margin-bottom: 12px; }
+.main .table-wrap tbody[aria-busy="true"] { opacity: .6; }
+.main .table-wrap th.admin-serial-heading { width: 56px; white-space: nowrap; }

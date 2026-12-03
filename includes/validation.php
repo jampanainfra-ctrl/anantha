@@ -1,4 +1,33 @@
 <?php
+function latest_date_of_birth(): string
+{
+    return (new DateTimeImmutable('today', new DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
+}
+
+function normalize_date_of_birth(mixed $value): ?string
+{
+    if ($value === null || (is_string($value) && trim($value) === '')) {
+        return null;
+    }
+
+    if (is_string($value)) {
+        $value = trim($value);
+        // Keep accepting the day-first text format used by older forms.
+        if (preg_match('/\A([0-9]{2}) ([0-9]{2}) ([0-9]{4})\z/', $value, $parts)) {
+            $value = "$parts[3]-$parts[2]-$parts[1]";
+        }
+        if (preg_match('/\A([0-9]{4})-([0-9]{2})-([0-9]{2})\z/', $value, $parts)
+            && checkdate((int) $parts[2], (int) $parts[3], (int) $parts[1])) {
+            if ($value > latest_date_of_birth()) {
+                throw new RuntimeException('Date of birth must be today or earlier.');
+            }
+            return $value;
+        }
+    }
+
+    throw new RuntimeException('Enter a valid date of birth.');
+}
+
 function validate_admin_booking_request(array $input): void
 {
     $id=max(0,(int)($input['booking_id'] ?? 0));$current=null;
@@ -8,7 +37,6 @@ function validate_admin_booking_request(array $input): void
     $parsed=DateTimeImmutable::createFromFormat('!Y-m-d',$date);
     if(!$parsed||$parsed->format('Y-m-d')!==$date)throw new RuntimeException('Please enter a valid event date.');
     $sameDate=$current && $current['event_date']===$date;
-    if(!$sameDate&&$parsed<new DateTimeImmutable('today'))throw new RuntimeException('Please choose today or a future event date.');
     $status=$input['booking_status'] ?? 'pending';
     if(!in_array($status,['pending','proposal_sent','confirmed','event_happening','event_over','cancelled'],true))throw new RuntimeException('Please select a valid booking status.');
     // Existing legacy records can keep their date; creating, moving or reopening must check occupancy.
@@ -51,10 +79,12 @@ function validate_admin_required_spacing(string $action,array $input): void
         'save_gallery_category'=>['category_name'=>'Category name'],
         'add_penalty'=>['penalty_title'=>'Penalty item','penalty_reason'=>'Remark','amount'=>'Amount'],
         'add_payment'=>['amount'=>'Amount paid'],
+        'record_refund'=>['amount'=>'Refund amount','paid_on'=>'Refund date'],
         default=>[]
     };
     if($action==='save_payment_tab'){
-        if(($input['save_pricing'] ?? '')!=='1')$fields['amount']='Amount paid';
+        $fields['proposal_amount'] = 'Venue amount';
+        if(($input['save_pricing'] ?? '')!=='1')$fields+=['amount'=>'Amount received','paid_on'=>'Paid on'];
         if(($input['discount_type'] ?? 'none')!=='none')$fields['discount_value']='Discount value';
         if(($input['electricity_meter_start'] ?? '')!=='' || ($input['electricity_meter_end'] ?? '')!=='')$fields+=['electricity_meter_start'=>'Starting meter reading','electricity_meter_end'=>'Ending meter reading'];
         if(is_array($input['extra_charge_keys'] ?? null) && is_array($input['extra_charge_qty'] ?? null)){

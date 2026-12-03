@@ -9,6 +9,10 @@ CREATE TABLE IF NOT EXISTS admin_users (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS booking_occasions (
+  name VARCHAR(120) NOT NULL PRIMARY KEY
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS event_bookings (
   id INT AUTO_INCREMENT PRIMARY KEY,
   booking_reference VARCHAR(80) DEFAULT NULL,
@@ -24,6 +28,7 @@ CREATE TABLE IF NOT EXISTS event_bookings (
   area_from VARCHAR(180) DEFAULT NULL,
   city_district VARCHAR(160) DEFAULT NULL,
   client_state VARCHAR(160) DEFAULT NULL,
+  lead_source VARCHAR(100) DEFAULT NULL,
   aadhaar_number VARCHAR(20) DEFAULT NULL,
   aadhaar_image VARCHAR(255) DEFAULT NULL,
   event_date DATE NOT NULL,
@@ -33,6 +38,7 @@ CREATE TABLE IF NOT EXISTS event_bookings (
   note TEXT DEFAULT NULL,
   accepted_terms_snapshot TEXT DEFAULT NULL,
   booking_status ENUM('pending','proposal_sent','confirmed','event_happening','event_over','cancelled') NOT NULL DEFAULT 'pending',
+  review_request_status ENUM('not_due','awaiting_request','requested','review_received') DEFAULT NULL,
   payment_status ENUM('pending','advance_paid','partial_paid','paid') NOT NULL DEFAULT 'pending',
   proposal_amount DECIMAL(12,2) DEFAULT NULL,
   discount_type ENUM('none','percent','fixed') NOT NULL DEFAULT 'none',
@@ -63,11 +69,46 @@ CREATE TABLE IF NOT EXISTS event_packages (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS leads (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  import_key CHAR(64) NOT NULL UNIQUE,
+  source_lead_id VARCHAR(100) DEFAULT NULL,
+  created_time VARCHAR(100) DEFAULT NULL,
+  ad_id VARCHAR(100) DEFAULT NULL,
+  ad_name VARCHAR(255) DEFAULT NULL,
+  adset_id VARCHAR(100) DEFAULT NULL,
+  adset_name VARCHAR(255) DEFAULT NULL,
+  campaign_id VARCHAR(100) DEFAULT NULL,
+  campaign_name VARCHAR(255) DEFAULT NULL,
+  form_id VARCHAR(100) DEFAULT NULL,
+  form_name VARCHAR(255) DEFAULT NULL,
+  is_organic VARCHAR(40) DEFAULT NULL,
+  platform VARCHAR(80) DEFAULT NULL,
+  lead_source VARCHAR(100) DEFAULT NULL,
+  event_type VARCHAR(160) DEFAULT NULL,
+  preferred_event_date DATE DEFAULT NULL,
+  full_name VARCHAR(160) DEFAULT NULL,
+  phone_number VARCHAR(30) DEFAULT NULL,
+  email VARCHAR(160) DEFAULT NULL,
+  imported_status VARCHAR(120) DEFAULT NULL,
+  lead_status ENUM('new','contacted','interested','booking_ready','converted','rejected') NOT NULL DEFAULT 'new',
+  follow_up_stage ENUM('24h','48h','1week','done') NOT NULL DEFAULT '24h',
+  follow_up_due_at DATETIME DEFAULT NULL,
+  booking_id INT DEFAULT NULL,
+  imported_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_leads_status (lead_status),
+  INDEX idx_leads_phone (phone_number),
+  CONSTRAINT fk_leads_booking FOREIGN KEY (booking_id) REFERENCES event_bookings(id) ON DELETE SET NULL
+);
+
 CREATE TABLE IF NOT EXISTS payments (
   id INT AUTO_INCREMENT PRIMARY KEY,
   booking_id INT NOT NULL,
   amount DECIMAL(12,2) NOT NULL,
-  payment_mode ENUM('cash','upi','bank_transfer','card','other') NOT NULL DEFAULT 'cash',
+  convenience_fee_paise BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  entry_type ENUM('payment','refund') NOT NULL DEFAULT 'payment',
+  payment_mode ENUM('cash','upi','bank_transfer','card','other','razorpay') NOT NULL DEFAULT 'cash',
   transaction_id VARCHAR(180) DEFAULT NULL,
   paid_on DATE NOT NULL,
   note TEXT DEFAULT NULL,
@@ -76,6 +117,16 @@ CREATE TABLE IF NOT EXISTS payments (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_payments_booking FOREIGN KEY (booking_id) REFERENCES event_bookings(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS client_razorpay_orders (
+  order_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY,
+  booking_id INT NOT NULL,
+  amount_paise BIGINT UNSIGNED NOT NULL,
+  convenience_fee_paise BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  recorded_at DATETIME DEFAULT NULL,
+  KEY idx_client_razorpay_booking (booking_id, recorded_at),
+  FOREIGN KEY (booking_id) REFERENCES event_bookings(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS event_inspections (
   id INT AUTO_INCREMENT PRIMARY KEY,
@@ -98,8 +149,21 @@ CREATE TABLE IF NOT EXISTS event_penalties (
   penalty_title VARCHAR(160) NOT NULL,
   penalty_reason TEXT NOT NULL,
   amount DECIMAL(12,2) NOT NULL,
+  consumed_unit_price DECIMAL(12,2) DEFAULT NULL,
+  consumed_quantity INT UNSIGNED DEFAULT NULL,
+  attachment_path VARCHAR(255) DEFAULT NULL,
+  attachment_name VARCHAR(255) DEFAULT NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_event_penalties_booking FOREIGN KEY (booking_id) REFERENCES event_bookings(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS event_penalty_attachments (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  penalty_id INT NOT NULL,
+  attachment_path VARCHAR(255) NOT NULL,
+  attachment_name VARCHAR(255) NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_penalty_attachments_penalty FOREIGN KEY (penalty_id) REFERENCES event_penalties(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS rate_card_settings (
@@ -123,6 +187,7 @@ CREATE TABLE IF NOT EXISTS site_terms (
 
 CREATE TABLE IF NOT EXISTS reviews (
   id INT AUTO_INCREMENT PRIMARY KEY,
+  booking_id INT DEFAULT NULL,
   client_name VARCHAR(160) NOT NULL,
   event_type VARCHAR(120) DEFAULT NULL,
   rating TINYINT NOT NULL DEFAULT 5,
@@ -130,6 +195,21 @@ CREATE TABLE IF NOT EXISTS reviews (
   status ENUM('pending','published','hidden') NOT NULL DEFAULT 'pending',
   created_by ENUM('public','admin') NOT NULL DEFAULT 'public',
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS booking_review_workflows (
+  booking_id INT NOT NULL PRIMARY KEY,
+  review_token CHAR(64) NOT NULL UNIQUE,
+  review_id INT DEFAULT NULL,
+  requested_at DATETIME DEFAULT NULL,
+  submitted_at DATETIME DEFAULT NULL,
+  reward_type ENUM('amount','referral') DEFAULT NULL,
+  reward_amount DECIMAL(12,2) NOT NULL DEFAULT 0,
+  reward_code VARCHAR(80) DEFAULT NULL,
+  reward_sent_at DATETIME DEFAULT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_booking_review_booking FOREIGN KEY (booking_id) REFERENCES event_bookings(id) ON DELETE CASCADE,
+  KEY idx_booking_review_submitted (submitted_at)
 );
 
 CREATE TABLE IF NOT EXISTS gallery_images (
@@ -235,8 +315,12 @@ SELECT 'maximum_capacity', 'Maximum capacity', 300, 'guests', 5
 WHERE NOT EXISTS (SELECT 1 FROM rate_card_settings WHERE setting_key = 'maximum_capacity');
 
 INSERT INTO rate_card_settings (setting_key, label, setting_value, suffix, display_order)
-SELECT 'advance_percent', 'Advance', 50, '% of booking amount', 6
+SELECT 'advance_percent', 'First payment', 50, '% of booking total', 6
 WHERE NOT EXISTS (SELECT 1 FROM rate_card_settings WHERE setting_key = 'advance_percent');
+
+INSERT INTO rate_card_settings (setting_key, label, setting_value, suffix, display_order)
+SELECT 'balance_due_days', 'Remaining payment due', 15, 'days before event', 7
+WHERE NOT EXISTS (SELECT 1 FROM rate_card_settings WHERE setting_key = 'balance_due_days');
 
 INSERT INTO rate_card_settings (setting_key, label, setting_value, suffix, display_order)
 SELECT 'hold_duration_hours', 'Hold duration', 48, 'hours', 7
@@ -247,7 +331,7 @@ SELECT 'referral_eligibility_days', 'Referral eligibility window', 60, 'days', 8
 WHERE NOT EXISTS (SELECT 1 FROM rate_card_settings WHERE setting_key = 'referral_eligibility_days');
 
 INSERT INTO rate_card_settings (setting_key, label, setting_value, suffix, display_order)
-SELECT 'referral_bonus_amount', 'Referral bonus amount', 2000, 'Rs', 9
+SELECT 'referral_bonus_amount', 'Referral completion reward', 500, 'Rs', 9
 WHERE NOT EXISTS (SELECT 1 FROM rate_card_settings WHERE setting_key = 'referral_bonus_amount');
 
 INSERT INTO rate_card_settings (setting_key, label, setting_value, suffix, display_order)
@@ -347,6 +431,7 @@ CREATE TABLE IF NOT EXISTS referral_logs (
     ) ENGINE=InnoDB;
 
 INSERT IGNORE INTO rate_card_settings(setting_key,label,setting_value,suffix,display_order) VALUES ('referral_code_usage_limit','Uses allowed per referral code',5,'uses',13);
+INSERT IGNORE INTO rate_card_settings(setting_key,label,setting_value,suffix,display_order) VALUES ('convenience_fee_percent','Full payment convenience fee',0,'%',16);
 
 CREATE TABLE IF NOT EXISTS booking_pricing_history (
         id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, booking_id INT NOT NULL,
@@ -354,3 +439,106 @@ CREATE TABLE IF NOT EXISTS booking_pricing_history (
         created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
         KEY idx_pricing_booking(booking_id,id)
     ) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS booking_documents (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        booking_id INT NOT NULL,
+        document_type ENUM('quotation','invoice') NOT NULL,
+        document_number VARCHAR(40) NOT NULL,
+        issued_at DATETIME NOT NULL,
+        UNIQUE KEY uq_booking_document_type (booking_id, document_type),
+        UNIQUE KEY uq_booking_document_number (document_number),
+        CONSTRAINT fk_booking_documents_booking FOREIGN KEY (booking_id) REFERENCES event_bookings(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS dashboard_preferences (
+    owner_type ENUM('admin','client') NOT NULL,
+    owner_key VARCHAR(80) NOT NULL,
+    preferences_json TEXT NOT NULL,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (owner_type, owner_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS client_accounts (
+    phone CHAR(10) NOT NULL PRIMARY KEY,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_login_at DATETIME DEFAULT NULL,
+    password_hash VARCHAR(255) DEFAULT NULL,
+    starter_expires_at DATETIME DEFAULT NULL,
+    session_version INT UNSIGNED NOT NULL DEFAULT 1
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS client_password_links (
+    token_hash CHAR(64) PRIMARY KEY,
+    phone CHAR(10) NOT NULL,
+    email_hash CHAR(64) NOT NULL,
+    session_version INT UNSIGNED NOT NULL,
+    expires_at DATETIME NOT NULL,
+    INDEX idx_client_password_link_expiry (expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS client_auth_limits (
+    bucket CHAR(64) PRIMARY KEY,
+    window_start DATETIME NOT NULL,
+    attempts INT UNSIGNED NOT NULL,
+    INDEX idx_client_auth_limit_window (window_start)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS client_login_logs (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    phone CHAR(10) NOT NULL,
+    result ENUM('otp_sent','login_success','login_failed','not_registered','otp_error','rate_limited') NOT NULL,
+    attempted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_client_login_phone_time (phone, attempted_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS vendors (
+  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  vendor_name VARCHAR(120) NOT NULL,
+  business_name VARCHAR(160) NOT NULL DEFAULT '',
+  service_category VARCHAR(100) NOT NULL,
+  phone VARCHAR(32) NOT NULL DEFAULT '',
+  email VARCHAR(160) NOT NULL DEFAULT '',
+  gstin CHAR(15) DEFAULT NULL,
+  aadhaar_last_four CHAR(4) DEFAULT NULL,
+  address VARCHAR(500) NOT NULL DEFAULT '',
+  notes TEXT NOT NULL,
+  status ENUM('active','inactive','pending') NOT NULL DEFAULT 'active',
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  KEY idx_vendors_service_status (service_category, status),
+  KEY idx_vendors_name (vendor_name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS vendor_documents (
+  vendor_id INT UNSIGNED NOT NULL,
+  kind ENUM('profile','gst','aadhaar','pan') NOT NULL,
+  mime VARCHAR(24) NOT NULL,
+  image_data MEDIUMBLOB NOT NULL,
+  PRIMARY KEY (vendor_id, kind),
+  FOREIGN KEY (vendor_id) REFERENCES vendors(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS employees (
+  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(120) NOT NULL,
+  email VARCHAR(160) NOT NULL UNIQUE,
+  designation VARCHAR(120) NOT NULL DEFAULT '',
+  phone VARCHAR(32) NOT NULL DEFAULT '',
+  address VARCHAR(500) NOT NULL DEFAULT '',
+  password_hash VARCHAR(255) NOT NULL,
+  must_change_password TINYINT(1) NOT NULL DEFAULT 1,
+  active TINYINT(1) NOT NULL DEFAULT 1,
+  session_version INT UNSIGNED NOT NULL DEFAULT 1,
+  permissions TEXT NOT NULL,
+  last_login_at DATETIME DEFAULT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS employee_documents (
+  employee_id INT UNSIGNED NOT NULL,
+  kind ENUM('profile','aadhaar') NOT NULL,
+  mime VARCHAR(24) NOT NULL,
+  image_data MEDIUMBLOB NOT NULL,
+  PRIMARY KEY (employee_id, kind),
+  FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE
+) ENGINE=InnoDB;

@@ -3,7 +3,7 @@ if(PHP_SAPI!=='cli'){http_response_code(404);exit;}
 putenv('GOOGLE_PLACES_API_KEY=');putenv('GOOGLE_PLACE_ID=');
 putenv('ANANTHA_GOOGLE_SETTINGS_PATH='.sys_get_temp_dir().'/anantha-google-disabled-'.bin2hex(random_bytes(8)).'.php');
 require_once __DIR__.'/../includes/config.php';
-if(in_array($argv[1] ?? '',['--action','--api-public','--api-admin','--login'],true)){
+if(in_array($argv[1] ?? '',['--action','--api-public','--api-admin','--login','--occasion-form'],true)){
     $database=$argv[2] ?? '';if(!preg_match('/^anantha_management_test_[a-f0-9]+$/D',$database))exit(2);
     db()->exec('USE `'.$database.'`');$input=json_decode(base64_decode($argv[3]),true);
     session_id('management-worker-'.bin2hex(random_bytes(8)));require_once __DIR__.'/../includes/admin_layout.php';
@@ -16,6 +16,19 @@ if(in_array($argv[1] ?? '',['--action','--api-public','--api-admin','--login'],t
     }elseif($argv[1]==='--action'){
         $_POST=$input;if(!isset($_POST['csrf_token']))$_POST['csrf_token']=referral_csrf_token();
         register_shutdown_function(function(){echo json_encode($_SESSION['flash'] ?? []);});require __DIR__.'/../admin/actions.php';
+    }elseif($argv[1]==='--occasion-form'){
+        $_GET=$input['query'] ?? [];
+        if($input['form']==='public'){
+            if(isset($input['post'])){
+                $_SERVER['REQUEST_METHOD']='POST';
+                $_POST=$input['post'];
+                $_POST['customer_token'] ??= referral_csrf_token();
+            }
+            require __DIR__.'/../availability.php';
+        }else{
+            $_SESSION['admin_id']=(int)db()->query('SELECT id FROM admin_users LIMIT 1')->fetchColumn();
+            require $input['form']==='booking' ? __DIR__.'/../admin/booking-form.php' : __DIR__.'/../admin/leads.php';
+        }
     }else{
         $endpoint=$input['endpoint'];if(!in_array($endpoint,['availability','reviews','gallery','bookings','payments','client-document'],true))exit(2);
         $_GET=$input['query'] ?? [];require __DIR__.'/../api/'.$endpoint.'.php';
@@ -28,7 +41,7 @@ $checks=0;
 function management_check(bool $ok,string $label):void{global $checks;if(!$ok)throw new RuntimeException('FAILED: '.$label);$checks++;}
 function management_request(string $mode,array $input,bool $raw=false):mixed{
     global $database;$pipes=[];$p=proc_open([PHP_BINARY,__FILE__,$mode,$database,base64_encode(json_encode($input))],[1=>['pipe','w'],2=>['pipe','w']],$pipes);
-    $out=stream_get_contents($pipes[1]);$err=stream_get_contents($pipes[2]);fclose($pipes[1]);fclose($pipes[2]);if(proc_close($p)!==0||$err!=='')throw new RuntimeException($err.' '.$out);
+    $out=stream_get_contents($pipes[1]);$err=stream_get_contents($pipes[2]);fclose($pipes[1]);fclose($pipes[2]);if(proc_close($p)!==0||$err!=='')throw new RuntimeException($err.' '.substr($out,0,500));
     if($raw)return $out;$result=json_decode($out,true);if(!is_array($result))throw new RuntimeException($out);return $result;
 }
 try{
@@ -50,6 +63,50 @@ try{
     foreach(['bookings','payments','client-document'] as $endpoint){$r=management_request('--api-public',['endpoint'=>$endpoint,'query'=>['booking_id'=>$bookingId]]);management_check(!$r['ok'],'unauthenticated '.$endpoint.' denied');}
     $r=management_request('--api-admin',['endpoint'=>'bookings']);management_check($r['ok']&&count($r['bookings'])===1,'admin bookings API available');
     management_check(management_request('--api-admin',['endpoint'=>'client-document','query'=>['booking_id'=>$bookingId]],true)===$imageBytes,'authorized document endpoint serves the fixture image');
+    $defaultOccasions=['Wedding','Reception','Engagement','Haldi','Mehendi','Sangeet','Birthday','Anniversary','Family celebration','Corporate gathering'];
+    $occasionOptions=static function(string $form,array $query=[]):array{
+        $html=management_request('--occasion-form',['form'=>$form,'query'=>$query],true);
+        $field=$form==='public' ? 'event_type' : 'event_type_choice';
+        if(!preg_match('/<select name="'.$field.'"[^>]*>(.*?)<\/select>/s',$html,$select))throw new RuntimeException('Missing occasion dropdown on '.$form);
+        preg_match_all('/<option value="([^"]+)"/',$select[1],$matches);
+        return array_map('html_entity_decode',$matches[1]);
+    };
+    foreach(['public','booking','lead'] as $form){
+        $expected=$form==='public' ? $defaultOccasions : [...$defaultOccasions,'__other__'];
+        management_check($occasionOptions($form)===$expected,'standard occasion options on '.$form);
+    }
+    management_check(in_array('Private event',$occasionOptions('booking',['id'=>$bookingId]),true),'existing booking keeps its original occasion');
+
+    $bookingInput=['action'=>'save_booking_details','client_name'=>'Occasion fixture','phone'=>'9000009871','event_date'=>date('Y-m-d',strtotime('+10 days')),'event_type_choice'=>'__other__','event_type_custom'=>'Community & Arts Night','guests'=>'','package_id'=>''];
+    $invalidBooking=array_replace($bookingInput,['phone'=>'bad','event_type_custom'=>'Failed save fixture']);
+    $r=management_request('--action',$invalidBooking);
+    management_check($r['type']==='error'&&!in_array('Failed save fixture',$occasionOptions('public'),true),'failed booking save rolls back its custom occasion');
+    $r=management_request('--action',$bookingInput);
+    management_check($r['type']==='ok','admin booking saves a custom occasion');
+    $leadInput=['action'=>'save_lead','full_name'=>'Occasion lead fixture','phone_number'=>'9000009872','event_type_choice'=>'__other__','event_type_custom'=>'Alumni Dinner'];
+    $r=management_request('--action',$leadInput);
+    management_check($r['type']==='ok','admin lead saves a custom occasion');
+    $r=management_request('--action',array_replace($leadInput,['event_type_custom'=>'alumni dinner']));
+    management_check($r['type']==='ok','same occasion with different capitalization can be reused');
+    foreach(['public','booking','lead'] as $form){
+        $expected=[...$defaultOccasions,'Alumni Dinner','Community & Arts Night'];
+        if($form!=='public')$expected[]='__other__';
+        management_check($occasionOptions($form)===$expected,'saved custom occasions appear exactly once on '.$form);
+    }
+    $publicPost=['enquire'=>'1','name'=>'Public occasion fixture','phone'=>'9000009873','email'=>'occasion@example.test','pin_code'=>'530045','event_date'=>date('Y-m-d',strtotime('+9 days')),'event_type'=>'Unlisted occasion','guests'=>'50'];
+    $html=management_request('--occasion-form',['form'=>'public','post'=>$publicPost+['customer_token'=>'invalid']],true);
+    management_check(str_contains($html,'Your booking form expired.'),'public enquiry requires its form token');
+    $html=management_request('--occasion-form',['form'=>'public','post'=>$publicPost],true);
+    management_check(str_contains($html,'Please select an occasion from the list.'),'public submissions reject unlisted occasions');
+    $package=active_packages()[0];
+    [$minGuests]=package_guest_bounds($package['guest_range'],300);
+    $publicPost=array_replace($publicPost,['event_type'=>'Community & Arts Night','package_id'=>$package['id'],'guests'=>(string)max(1,$minGuests),'accept_terms'=>array_column(booking_required_terms(3),'id')]);
+    management_request('--occasion-form',['form'=>'public','post'=>$publicPost],true);
+    management_check(db()->query("SELECT event_type FROM event_bookings WHERE phone='9000009873'")->fetchColumn()==='Community & Arts Night','public booking accepts and saves a listed custom occasion');
+    if(($argv[1] ?? '')==='--occasions-only'){
+        echo 'PASS: Shared occasion dropdown and booking checks (isolated database).'.PHP_EOL;
+        return;
+    }
     $r=management_request('--action',['action'=>'save_review','client_name'=>'Venue feedback fixture','review_text'=>'Internal feedback','event_type'=>'Birthday','rating'=>'4','status'=>'published']);management_check($r['type']==='ok','admin review creation works');
     $reviewId=(int)db()->query('SELECT MAX(id) FROM reviews')->fetchColumn();
     $r=management_request('--api-public',['endpoint'=>'reviews']);management_check($r['source']==='google'&&!str_contains(json_encode($r),'Internal feedback'),'public reviews API does not expose private website feedback');
@@ -80,12 +137,19 @@ try{
     $newBooking=['action'=>'save_booking_details','client_name'=>'New date fixture','phone'=>'9000009878','event_date'=>$date,'booking_status'=>'pending'];
     $before=(int)db()->query('SELECT COUNT(*) FROM event_bookings')->fetchColumn();$r=management_request('--action',$newBooking);
     management_check($r['type']==='error'&&(int)db()->query('SELECT COUNT(*) FROM event_bookings')->fetchColumn()===$before,'direct admin submission cannot create a booking on a reserved date');
-    $bad=$newBooking;$bad['event_date']=date('Y-m-d',strtotime('-1 day'));$r=management_request('--action',$bad);management_check($r['type']==='error','new booking cannot use a past date');
+    $pastDate = date('Y-m-d', strtotime('-30 days'));
+    $historicalBooking = array_replace($newBooking, ['event_date' => $pastDate, 'booking_status' => 'event_over']);
+    $r = management_request('--action', $historicalBooking);
+    $loggedDate = db()->query("SELECT event_date FROM event_bookings WHERE phone='9000009878'")->fetchColumn();
+    management_check($r['type'] === 'ok' && $loggedDate === $pastDate, 'staff can record a completed event on a past date');
+    $pastEnquiry = array_replace($publicPost, ['event_date' => $pastDate, 'phone' => '9000009874', 'email' => 'past@example.test']);
+    $html = management_request('--occasion-form', ['form' => 'public', 'post' => $pastEnquiry], true);
+    management_check(str_contains($html, 'Please choose a valid upcoming available date.'), 'public enquiries cannot use a past date');
     $bad=$newBooking;$bad['event_date']='2026-02-31';$r=management_request('--action',$bad);management_check($r['type']==='error','invalid calendar date rejected by server');
     $bad=$newBooking;$bad['event_date']=date('Y-m-d',strtotime('+8 days'));$bad['guests']='301';$r=management_request('--action',$bad);management_check($r['type']==='error','guest count above capacity rejected by server');
     $r=management_request('--action',['action'=>'unknown_fixture_action']);management_check($r['type']==='error','unknown admin action reports a clear error');
     echo 'PASS: '.$checks." admin management/access checks (isolated database and fixture document; no external messages).\n";
 }finally{
-    if(db()->inTransaction())db()->rollBack();db()->exec('USE `anantha`');db()->exec('DROP DATABASE IF EXISTS `'.$database.'`');
+    if(db()->inTransaction())db()->rollBack();db()->exec('DROP DATABASE IF EXISTS `'.$database.'`');
     if(is_file($settings))unlink($settings);if(is_file($documentPath))unlink($documentPath);putenv('ANANTHA_MAIL_SETTINGS_PATH');if(session_status()===PHP_SESSION_ACTIVE)session_destroy();
 }

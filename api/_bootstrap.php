@@ -13,14 +13,15 @@ function json_response(array $payload, int $status = 200): never
 function api_require_db(): void
 {
     if (!db_ready()) {
-        json_response(['ok' => false, 'error' => 'Database not ready. Import database.sql.'], 503);
+        json_response(['ok' => false, 'error' => 'The database is temporarily unavailable. Please try again later.'], 503);
     }
 }
 
-function api_require_admin(): void
+function api_require_admin(?string $screen = null, string $operation = 'view'): void
 {
     require_once __DIR__ . '/../includes/admin_auth.php';
-    if (!admin_user()) {
+    if (!($screen === null ? admin_user() : staff_for_screen($screen, $operation))) {
+        if (employee_user()) json_response(['ok' => false, 'error' => 'You do not have access to this screen.'], 403);
         json_response(['ok' => false, 'error' => 'Admin login required.'], 401);
     }
 }
