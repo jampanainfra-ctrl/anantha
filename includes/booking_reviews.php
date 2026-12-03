@@ -78,9 +78,9 @@ function booking_pending_reviews_count(): int
 
 function save_booking_review_request_status(int $bookingId, array $input): void
 {
-    if (!array_key_exists('review_request_status', $input)) return;
-    $status = $input['review_request_status'];
-    $previous = $input['previous_review_request_status'] ?? null;
+    if (!array_key_exists('review_request_override', $input)) return;
+    $status = $input['review_request_override'];
+    $previous = $input['previous_review_request_override'] ?? null;
     $statuses = ['' => 'Automatic'] + booking_review_request_statuses();
     if (!is_string($status) || !is_string($previous) || !isset($statuses[$status], $statuses[$previous])) {
         throw new RuntimeException('Please select a valid review status.');

@@ -321,9 +321,9 @@ $paymentTabActive = $paymentFlash || $paymentHistoryFlash;
         <?php else: ?>
           <div>
             <label class="booking-review-status-label" for="bookingReviewStatus">Review status</label>
-            <input type="hidden" id="previousReviewRequestStatus" name="previous_review_request_status" value="<?= h($reviewRequestOverride) ?>">
+            <input type="hidden" id="previousReviewRequestStatus" name="previous_review_request_override" value="<?= h($reviewRequestOverride) ?>">
             <div class="booking-review-status-row">
-              <select name="review_request_status" id="bookingReviewStatus" aria-describedby="bookingReviewStatusHint"
+              <select name="review_request_override" id="bookingReviewStatus" aria-describedby="bookingReviewStatusHint"
                 <?= $reviewSubmitted || !staff_control_available('reviews', 'edit') ? 'disabled' : '' ?>>
                 <option value="" <?= $reviewRequestOverride === '' ? 'selected' : '' ?>><?= h($reviewRequestStatus) ?> (automatic)</option>
                 <?php foreach (booking_review_request_statuses() as $value => $label): ?>

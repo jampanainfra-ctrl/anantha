@@ -94,8 +94,8 @@ function employee_action_permissions(string $action, array $input): array
     if ($action === 'convert_lead_to_booking') $required['bookings'] = ['add'];
     if ($action === 'save_booking_details' && array_key_exists('review_status', $input)
         && $input['review_status'] !== ($input['previous_review_status'] ?? null)) $required['reviews'] = ['edit'];
-    if ($action === 'save_booking_details' && array_key_exists('review_request_status', $input)
-        && $input['review_request_status'] !== ($input['previous_review_request_status'] ?? null)) $required['reviews'] = ['edit'];
+    if ($action === 'save_booking_details' && array_key_exists('review_request_override', $input)
+        && $input['review_request_override'] !== ($input['previous_review_request_override'] ?? null)) $required['reviews'] = ['edit'];
     return $required;
 }
 

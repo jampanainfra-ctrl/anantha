@@ -150,6 +150,10 @@ try {
     check((int)member_referral_code($routeOwner)['usage_count']===1,'admin booking save records referral once');
     $result=$runRoute('--action',$payload);
     check(($result['type']??'')==='ok' && (int)member_referral_code($routeOwner)['usage_count']===1,'admin repeat save remains idempotent');
+    $result=$runRoute('--action', $payload + ['review_request_override'=>'requested', 'previous_review_request_override'=>'']);
+    check(($result['type']??'')==='ok' && booking($actionMember)['review_request_status']==='requested','explicit review override is saved');
+    $result=$runRoute('--action',$payload);
+    check(($result['type']??'')==='ok' && booking($actionMember)['review_request_status']==='requested','booking data alone cannot overwrite the review override');
     $referralPost=['action'=>'save_referral','booking_id'=>$actionMember,'referred_by_reference'=>$routeCode['code'],'referral_eligible'=>1,'referral_referrer_bonus'=>'0','referral_referred_bonus'=>'0','referral_note'=>'Admin test'];
     $result=$runRoute('--action',$referralPost);
     check(($result['type']??'')==='ok' && (float)booking($actionMember)['referral_referrer_bonus']===0.0,'admin can explicitly save zero bonus');
